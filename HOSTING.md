@@ -12,7 +12,8 @@ Files added for this setup:
 | --- | --- |
 | `render.yaml` | Render Blueprint: one free Node web service with build/start commands, health check and environment variables. |
 | `scripts/keepalive.mjs` | Zero-dependency keep-alive ping for `GET /api/health` (retries, timeout, clear exit codes). |
-| `.github/workflows/keepalive.yml` | GitHub Actions schedule (`*/10 * * * *`) plus manual trigger that runs the keep-alive script against your `APP_URL` repository variable. |
+| `.github/workflows/keepalive.yml` | GitHub Actions schedule (`*/10 * * * *`) plus manual trigger that runs the keep-alive script against your `APP_URL` repository variable (succeeds with a notice when no URL is configured). |
+| `.github/workflows/ci.yml` | CI/CD verification on pushes and pull requests: typecheck, tests, build, production-server contract smoke and 50-fan WebSocket fan-out. Render deploys `master` only after these checks pass. |
 
 > Free-tier figures below were checked in December 2026. Providers change
 > limits; verify on Render, Neon and Supabase pricing pages before relying on
@@ -26,6 +27,7 @@ Files added for this setup:
 | --- | --- | --- | --- |
 | API + WebSocket + simulator + built web client | Render Free Web Service | $0, no card | Single Node process serves everything from one origin; TLS (`https://` / `wss://`) on `*.onrender.com`. |
 | Database | **Supabase Free** (recommended for round-the-clock uptime) **or Neon Free** (already provisioned for this repo) | $0, no card | Any PostgreSQL connection string works via `DATABASE_URL`. The schema is created automatically at boot. |
+| CI/CD | GitHub Actions CI + Render auto-deploy on passing checks | $0 | Pushes and PRs run typecheck, tests, build and production smoke; Render deploys `master` only when CI is green. |
 | Keep-alive | GitHub Actions every 10 minutes + optional external 5-minute monitor | $0 | Render free sleeps a web service after 15 minutes without inbound traffic. |
 | AI | Groq + Gemini free tiers with ordered failover, plus grounded templates | $0 | Routine background calls are rationed; interactive Ask and chat moderation are never rationed. |
 
@@ -159,7 +161,8 @@ seeds the admin account (`CREATE TABLE IF NOT EXISTS` in
 
 1. Open <https://dashboard.render.com> → **New** → **Blueprint**.
 2. Pick the `krikbuzz` repository. Render reads `render.yaml` from the root and
-   shows one service: `krikbuzz-live` (Free plan, Oregon, branch `master`).
+   shows one service: `krikbuzz-live` (Free plan, Oregon, branch `master`,
+   auto-deploy `checksPass`).
 3. Fill in the environment variables Render prompts for (the ones marked
    `sync: false` in `render.yaml`):
 
@@ -223,7 +226,11 @@ connect the repo → **Runtime: Node**, **Region: Oregon**, **Branch: master**,
   `JWT_SECRET`).
 
 Do not set `PORT` or `HOST`; the defaults (`PORT` from Render, `HOST=0.0.0.0`)
-are correct.
+are correct. `render.yaml` sets `autoDeployTrigger: checksPass`, so commits on
+`master` are automatically deployed only after the GitHub Actions **CI**
+workflow succeeds. In the Render dashboard, **Manual Deploy → Deploy latest
+commit** remains available for rollbacks or re-deploys while CI is being set
+up.
 
 ---
 
@@ -272,6 +279,46 @@ found — the app still works, using its grounded templates.
 
 ---
 
+## 5a. CI/CD pipeline (GitHub Actions → Render)
+
+`.github/workflows/ci.yml` runs on every push to `master`, every pull request
+targeting `master`, and manual dispatch:
+
+1. **Verify job** (Node `22.22.0`, pnpm pinned from `packageManager`):
+   - `pnpm install --frozen-lockfile`
+   - `pnpm -r typecheck`
+   - `pnpm test` (98 tests across shared, API on in-memory PGlite, and web)
+   - `pnpm build` (API bundle + Vite web client)
+   - starts the production server (`node apps/api/dist/index.js` with
+     in-memory PGlite and LLM template mode), checks `/api/health`, `/` and
+     `/match/demo`, runs `scripts/smoke.mjs` (28 contract checks) and
+     `scripts/fanout-50.mjs` (50 WebSocket fans, one live ball under 1 s).
+2. **Deploy (CD)**: `render.yaml` uses `autoDeployTrigger: checksPass`, so a
+   push to `master` is deployed by Render only when the CI workflow succeeds.
+   Pull requests never deploy.
+3. **Keep-alive**: `.github/workflows/keepalive.yml` runs independently every
+   10 minutes and skips cleanly until `APP_URL` is set (see section 6).
+
+Check the pipeline locally before pushing:
+
+```bash
+pnpm -r typecheck && pnpm test && pnpm build
+# then follow the production smoke steps in section 5
+```
+
+After pushing, watch or re-run the workflow from the CLI:
+
+```bash
+gh run list --workflow ci.yml --limit 5
+gh run watch "$(gh run list --workflow ci.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh workflow run ci.yml
+```
+
+Render's free plan includes build pipeline minutes; the CI runner is separate
+and free for public repositories.
+
+---
+
 ## 6. Keep-alive every 10 minutes (so Render does not sleep)
 
 Render spins a free web service down after **15 minutes** without inbound
@@ -282,15 +329,17 @@ route is intentionally cheap and does not query the database.
 ### How it works
 
 - `.github/workflows/keepalive.yml` runs on the cron schedule `*/10 * * * *`
-  (UTC) and can also be started manually with **Run workflow**.
+  (UTC) and can also be started manually with **Run workflow** (the optional
+  `app_url` input overrides the repository variable for that run).
 - It checks out only `scripts/keepalive.mjs` and runs it with Node 22 using the
   repository variable `APP_URL`.
+- If neither the variable nor the manual input is set (for example before the
+  first deployment), the job logs an Actions notice and succeeds instead of
+  failing every 10 minutes. Once `APP_URL` is configured, it pings normally.
 - `scripts/keepalive.mjs` sends `GET <APP_URL>/api/health` with a 25-second
   timeout, one caller, `cache-control: no-store`, and expects HTTP 200 with
   JSON `{"status":"ok"}`. On failure it retries once after 5 seconds, then
-  exits non-zero so the Actions run is visibly marked failed. Forks and
-  unconfigured repos fail fast with a message explaining that `APP_URL` is
-  missing.
+  exits non-zero so the Actions run is visibly marked failed.
 - Tune locally with `KEEPALIVE_TIMEOUT_MS`, `KEEPALIVE_ATTEMPTS` and
   `KEEPALIVE_RETRY_DELAY_MS` if needed.
 
@@ -425,7 +474,10 @@ Render logs never print API keys.
 | `/api/health` returns 200 but `/api/matches` returns 500 | Database unreachable, suspended for quota, or wrong credentials | Check logs for Postgres errors. Neon: compute may be suspended (SQLSTATE 53000) for the month; Supabase: wrong password, missing `sslmode=require`, or IPv6 issue — try the session-pooler URI. Replace `DATABASE_URL` and redeploy. |
 | Data resets after every deploy or spin-down | `DATABASE_URL` is empty, so the app used embedded PGlite on ephemeral disk | Set `DATABASE_URL` in Render and redeploy. Check `/api/matches` returns persisted users/matches. |
 | First visit after a quiet period takes ~1 minute | Free service was spun down (no traffic for 15 minutes) | Expected cold start. Confirm the Keepalive workflow is enabled, `APP_URL` is set on the repository, and recent runs are green; consider a 5-minute external monitor. |
-| Keepalive workflow fails with `APP_URL is not set` | Repository variable missing or set as a secret/environment variable instead | Create an **Actions variable** named `APP_URL` (Settings → Secrets and variables → Actions → Variables). For org repos check it applies to this repository. |
+| Keepalive run is green but logs `Keepalive skipped` | `APP_URL` is not configured yet | Expected before the first deployment. Create an **Actions variable** named `APP_URL` (Settings → Secrets and variables → Actions → Variables), or run **Keepalive → Run workflow** with the `app_url` input. |
+| CI workflow fails in `pnpm install` | Lockfile out of date with a `package.json` change | Run `pnpm install` locally and commit the updated `pnpm-lock.yaml`. |
+| CI workflow fails in smoke or fan-out | A real regression or a slow/flaky runner | Open the failed step log; reproduce locally with the commands in section 5a. |
+| Render does not deploy after a push | CI is still running, failed, or `autoDeployTrigger` is not `checksPass` | Check the GitHub Actions **CI** run for the commit; once green Render starts deploying (or use **Manual Deploy** in Render). |
 | Keepalive logs `HTTP 503` or a loading page | Service is mid-cold-start or restarting | The script retries once after 5 seconds. If it persists, the service may have hit Render's 750 instance hours or failed a deploy — check the Render dashboard. |
 | AI answers look like templates / logs show `template engine` | No provider keys, invalid keys, or all providers cooling down after quota errors | Add or rotate `GROQ_API_KEY` / `GEMINI_API_KEY` in Render, confirm the boot log line shows `groq+gemini / …`, and wait for the cooldown (default 60s). Templates are the designed fallback. |
 | Ask refuses a normal cricket question | Question is outside the stored match data (other tournaments, seasons, predictions, chit-chat) | Expected: Ask only answers from stored match facts and refuses out-of-scope questions without inventing numbers. |
@@ -445,6 +497,8 @@ Render logs never print API keys.
       expected providers, or `template engine` if running without AI.
 - [ ] `GET https://YOUR-SERVICE.onrender.com/api/health` returns
       `{"status":"ok"}` and `/api/matches/demo` returns live state.
+- [ ] **Actions → CI** is green on `master`; Render deploys only after a green
+      CI run (`autoDeployTrigger: checksPass`).
 - [ ] `BASE_URL=https://YOUR-SERVICE.onrender.com pnpm smoke` passes with the
       admin credentials you set.
 - [ ] GitHub repository variable `APP_URL` is set; **Actions → Keepalive →

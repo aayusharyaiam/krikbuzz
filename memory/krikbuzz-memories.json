@@ -83,7 +83,7 @@
   },
   {
     "id": "kb-mem-commands",
-    "content": "Run locally with `pnpm install`, `pnpm dev` (API :4000, web :5173) or `pnpm build && pnpm start`. Tests: `pnpm test` (shared 11, API 66 on PGlite, web 21 = 98). Smoke: `BASE_URL=http://localhost:4000 pnpm smoke`; fan-out: `pnpm smoke:50`; keep-alive probe: `APP_URL=https://host pnpm keepalive`. Admin login: admin@krikbuzz.dev / admin12345 (override with ADMIN_EMAIL/ADMIN_PASSWORD).",
+    "content": "Run locally with `pnpm install`, `pnpm dev` (API :4000, web :5173) or `pnpm build && pnpm start`. Tests: `pnpm test` (shared 11, API 66 on PGlite, web 21 = 98). Smoke: `BASE_URL=http://localhost:4000 pnpm smoke`; fan-out: `pnpm smoke:50`; keep-alive probe: `APP_URL=https://host pnpm keepalive`. Admin login: admin@krikbuzz.dev / admin12345 (override with ADMIN_EMAIL/ADMIN_PASSWORD). GitHub Actions: CI workflow (.github/workflows/ci.yml) verifies pushes/PRs; Keepalive workflow (.github/workflows/keepalive.yml) skips until APP_URL is set. All commits must be authored and committed as Aayush Arya <aayush10738@gmail.com> with no co-author trailers.",
     "user_id": "krikbuzz",
     "importance": 0.85,
     "entity_refs": [
@@ -161,7 +161,7 @@
   },
   {
     "id": "kb-mem-hosting",
-    "content": "Free hosting assets: render.yaml (Render Free web service, oregon, branch master, build `corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build`, start `node apps/api/dist/index.js`, healthCheckPath /api/health, autoDeployTrigger commit, secrets DATABASE_URL/ADMIN_PASSWORD/GROQ_API_KEY/GEMINI_API_KEY with sync:false, generated JWT_SECRET). scripts/keepalive.mjs pings <APP_URL>/api/health and .github/workflows/keepalive.yml runs it on cron `*/10 * * * *` using repo variable APP_URL. HOSTING.md documents Blueprint + manual setup, free-tier math and troubleshooting. Ball history is pruned to the latest RETAIN_BALL_CYCLES=5 cycles (~1 hour) on cycle rollover to bound database storage.",
+    "content": "Free hosting + CI/CD: render.yaml (Render Free web service, oregon, branch master, build `corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build`, start `node apps/api/dist/index.js`, healthCheckPath /api/health, autoDeployTrigger checksPass, secrets DATABASE_URL/ADMIN_PASSWORD/GROQ_API_KEY/GEMINI_API_KEY with sync:false, generated JWT_SECRET). .github/workflows/ci.yml runs typecheck, tests, build, production-server contract smoke and 50-fan WebSocket fan-out on push master/PR/manual; Render deploys master only after CI passes. .github/workflows/keepalive.yml pings <APP_URL>/api/health every 10 min via repo variable APP_URL (or manual app_url input) and skips cleanly with a notice when unset. scripts/keepalive.mjs does the probe. HOSTING.md documents setup, CI/CD, free-tier math and troubleshooting. Ball history is pruned to latest RETAIN_BALL_CYCLES=5 cycles at rollover.",
     "user_id": "krikbuzz",
     "importance": 0.92,
     "entity_refs": [

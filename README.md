@@ -304,7 +304,9 @@ pnpm -r test         # Vitest across all packages
 pnpm build           # tsup API bundle + Vite web build
 ```
 
-Verified results from this session: `pnpm -r typecheck` passes; `pnpm test` passes with 98 tests (shared 11, API 66 across 8 files using in-memory PGlite, web 21 across 2 files); and `pnpm build` succeeds.
+Verified results documented for this project: `pnpm -r typecheck` passes; `pnpm test` passes with 98 tests (shared 11, API 66 across 8 files using in-memory PGlite, web 21 across 2 files); and `pnpm build` succeeds.
+
+The GitHub Actions CI workflow runs on pushes and pull requests targeting `master`, and supports manual dispatch. It installs from the lockfile, runs typecheck, tests and build, then starts the production server with in-memory PGlite and template mode. It checks the health endpoint and built web routes, runs the contract smoke script and the 50-fan WebSocket fan-out script. Render is configured to deploy `master` only after CI checks pass. Pull requests do not deploy.
 
 ```bash
 # End-to-end contract check against a running server
@@ -327,12 +329,13 @@ Live AI was also verified with Groq (`openai/gpt-oss-20b`) and Gemini (`gemini-3
 
 - Run `pnpm -r typecheck`, `pnpm -r test`, and `pnpm build` before every commit.
 - Update `README.md` before each commit so documentation matches the change.
+- GitHub Actions CI checks pushes and pull requests targeting `master`; Render auto-deploys `master` after CI passes.
 - Never commit `.env`; only `.env.example` is tracked.
 - After code changes, refresh the graph with `graphify update .` and regenerate the report/HTML with `graphify cluster-only . --no-label`; when durable project facts change, update `memory/krikbuzz-memories.json` and re-import it into Headroom.
 
 ## Deployment status and plan
 
-The source is the public GitHub repository at <https://github.com/aayusharyaiam/krikbuzz>. A free single-origin Render deployment is prepared: `render.yaml` defines the web service, `scripts/keepalive.mjs` probes health, and `.github/workflows/keepalive.yml` runs every 10 minutes using the repository variable `APP_URL`. Setup and provider limits are covered in [HOSTING.md](./HOSTING.md).
+The source is the public GitHub repository at <https://github.com/aayusharyaiam/krikbuzz>. A free single-origin Render deployment is prepared: `render.yaml` defines the web service with `autoDeployTrigger: checksPass`, `.github/workflows/ci.yml` verifies pushes and pull requests, `scripts/keepalive.mjs` probes health, and `.github/workflows/keepalive.yml` runs every 10 minutes using the repository variable `APP_URL` and logs a notice without failing until that variable is set. Setup and provider limits are covered in [HOSTING.md](./HOSTING.md).
 
 No public live deployment URL exists yet. Render Free sleeps after 15 minutes without inbound traffic and allows 750 instance hours per workspace each month; the scheduled keep-alive uses nearly all of that allowance if the service stays awake all month. Neon Free provides 1 GB storage but about 100 CU-hours monthly, so a continuously active simulator exceeds that compute allowance partway through the month. [HOSTING.md](./HOSTING.md) recommends Supabase Free for a round-the-clock free demo, or intermittent use with Neon. The service is single-instance; multi-instance fan-out requires Redis and a single simulator leader.
 

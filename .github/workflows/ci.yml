@@ -1,0 +1,84 @@
+name: CI
+
+# Pull requests are verified without deploying. Pushes to master run the same
+# checks and, when they pass, Render's "checksPass" auto-deploy trigger ships
+# the commit from render.yaml to the free web service.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  verify:
+    name: Typecheck, test, build and smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.22.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm -r typecheck
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Start production server and run contract and fan-out smoke tests
+        env:
+          PORT: "4000"
+          HOST: 0.0.0.0
+          NODE_ENV: production
+          DATABASE_URL: ""
+          PGLITE_PATH: ":memory:"
+          SIMULATOR: "on"
+          BALL_INTERVAL_MS: "2000"
+          LLM_PROVIDERS: ""
+          GROQ_API_KEY: ""
+          GEMINI_API_KEY: ""
+        run: |
+          set -euo pipefail
+          node apps/api/dist/index.js > /tmp/krikbuzz-ci.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true' EXIT
+
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:4000/api/health > /dev/null 2>&1; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "Server did not become healthy; log:" >&2
+              cat /tmp/krikbuzz-ci.log >&2
+              exit 1
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://localhost:4000/api/health
+          curl -fsS -o /dev/null http://localhost:4000/
+          curl -fsS -o /dev/null http://localhost:4000/match/demo
+          BASE_URL=http://localhost:4000 node scripts/smoke.mjs
+          BASE_URL=http://localhost:4000 node scripts/fanout-50.mjs
