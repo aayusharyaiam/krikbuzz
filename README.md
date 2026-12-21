@@ -9,7 +9,7 @@ No API key is required. With no LLM provider configured, every AI feature uses d
 - [Features and requirement mapping](#features-and-requirement-mapping)
 - [Quick start](#quick-start)
 - [Environment variables](#environment-variables)
-- [Architecture](#architecture)
+- [Architecture](#architecture) · [detailed design in ARCHITECTURE.md](./ARCHITECTURE.md)
 - [Database](#database)
 - [API reference](#api-reference)
 - [WebSocket protocol](#websocket-protocol)
@@ -108,6 +108,8 @@ All values are optional and parsed in `apps/api/src/config.ts`.
 The Vite dev proxy target is controlled separately by `API_URL` in `apps/web/vite.config.ts` (default `http://localhost:4000`). In production the built client calls the same origin, so no frontend API URL is required.
 
 ## Architecture
+
+For component-level diagrams, the delivery hot path, consistency guarantees, and the scaling roadmap, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ```text
 krikbuzz/
