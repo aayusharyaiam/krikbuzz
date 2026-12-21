@@ -1,5 +1,16 @@
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { buildApp, type BuildAppOptions, type BuiltApp } from "../src/app.js";
+import type { LlmClient } from "../src/ai/llm.js";
+
+/** Tests must never make live provider calls just because a local .env has keys. */
+const disabledTestLlm: LlmClient = {
+  enabled: false,
+  provider: "template",
+  model: "test-template",
+  async complete() {
+    return null;
+  },
+};
 
 export const TEST_ADMIN = {
   email: "admin@test.local",
@@ -16,6 +27,7 @@ export async function makeApp(overrides: Partial<BuildAppOptions> = {}): Promise
     redisUrl: "",
     admin: TEST_ADMIN,
     jwtSecret: "test-secret",
+    llm: disabledTestLlm,
     ...overrides,
   });
 }

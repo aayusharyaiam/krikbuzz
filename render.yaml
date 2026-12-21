@@ -1,0 +1,64 @@
+# Render Blueprint for Krikbuzz Live.
+#
+# One free Node web service that serves the API, the WebSocket feed and the
+# built React client from the same origin. Storage is Neon Postgres (free tier,
+# no card) passed in as DATABASE_URL; the free Render filesystem is ephemeral.
+#
+# Deploy: Render Dashboard -> New -> Blueprint -> pick this repository.
+# Render prompts for every `sync: false` variable below. See HOSTING.md.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    region: oregon
+    branch: master
+    # --prod=false keeps TypeScript/Vite/tsup available when NODE_ENV=production.
+    buildCommand: corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build
+    # Run the compiled API directly so startup does not depend on pnpm being on PATH.
+    startCommand: node apps/api/dist/index.js
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: NODE_ENV
+        value: production
+
+      # Neon pooled connection string, e.g. postgresql://user:pass@host/db?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+
+      # Generated once by Render and kept secret.
+      - key: JWT_SECRET
+        generateValue: true
+
+      # Seeded admin used for POST /api/matches/:id/simulate.
+      - key: ADMIN_EMAIL
+        value: admin@krikbuzz.dev
+      - key: ADMIN_PASSWORD
+        sync: false
+
+      # Demo match simulator: one ball every 2 seconds, loops forever.
+      - key: SIMULATOR
+        value: "on"
+      - key: BALL_INTERVAL_MS
+        value: "2000"
+
+      # Free LLMs with ordered failover (Groq primary, Gemini fallback).
+      # Leave a key blank to skip that provider; with no keys the app uses its
+      # built-in grounded templates for every AI feature.
+      - key: LLM_PROVIDERS
+        value: groq,gemini
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      # Routine commentary/summary calls are rationed so interactive Ask and
+      # chat moderation keep working inside free quotas. 120000 = 2 minutes.
+      - key: LLM_BACKGROUND_INTERVAL_MS
+        value: "120000"
+
+      # Same origin for the bundled client; tighten if you add another origin.
+      - key: CORS_ORIGIN
+        value: "*"

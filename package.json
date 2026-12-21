@@ -17,7 +17,8 @@
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
     "smoke": "node scripts/smoke.mjs",
-    "smoke:50": "node scripts/fanout-50.mjs"
+    "smoke:50": "node scripts/fanout-50.mjs",
+    "keepalive": "node scripts/keepalive.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3"

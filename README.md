@@ -2,14 +2,14 @@
 
 Krikbuzz Live is a real-time cricket match centre built as a full-stack coding-challenge deliverable. A deterministic in-process simulator keeps one always-live demo match (`match id = demo`) moving: it emits a ball, streams it to connected fans, plays two innings, and starts a new cycle after a short pause while ball sequence numbers keep increasing. The API provides a JSON REST surface and a WebSocket feed with race-free reconnect replay; fans and an admin use JWT auth with roles enforced on the server. Fans predict upcoming overs and follow a live leaderboard, chat in a rate-limited AI-moderated room, receive grounded one-line commentary on every ball, ask fact-checked questions about the match, and get AI innings summaries when an innings ends. The client is a mobile-first React PWA with an offline scorecard saved on the device.
 
-No API key is required. With no LLM provider configured, every AI feature uses deterministic, grounded templates. Optional Groq, OpenRouter, Gemini, and OpenAI-compatible providers can classify or rephrase output, but a numeric grounding guard rejects any answer that introduces numbers not present in stored match data.
+Without an LLM provider configured, every AI feature uses deterministic, grounded templates. Optional Groq, Gemini, OpenRouter, and OpenAI-compatible providers can classify or rephrase output. Configured providers can fail over in order; routine background calls are rationed to preserve quota for interactive features. A numeric grounding guard rejects answers that introduce numbers not present in stored match data.
 
 ## Contents
 
 - [Features and requirement mapping](#features-and-requirement-mapping)
 - [Quick start](#quick-start)
 - [Environment variables](#environment-variables)
-- [Architecture](#architecture) · [detailed design in ARCHITECTURE.md](./ARCHITECTURE.md)
+- [Architecture](#architecture)
 - [Database](#database)
 - [API reference](#api-reference)
 - [WebSocket protocol](#websocket-protocol)
@@ -22,6 +22,8 @@ No API key is required. With no LLM provider configured, every AI feature uses d
 - [Known limitations and notes](#known-limitations-and-notes)
 - [License and credits](#license-and-credits)
 
+For component diagrams, hosting setup, free-tier trade-offs, and troubleshooting, see [ARCHITECTURE.md](./ARCHITECTURE.md) and [HOSTING.md](./HOSTING.md).
+
 ## Features and requirement mapping
 
 | Requirement | What is implemented |
@@ -31,16 +33,16 @@ No API key is required. With no LLM provider configured, every AI feature uses d
 | M3 — Realtime fan-out and reconnect | A WebSocket hub fans each committed ball out in under 1 second in local verification. Missing balls are replayed by `seq` from the database using `since`; the socket registers with the hub before the async backlog read and buffers live events until replay completes, so there are no gaps or out-of-order deliveries. Heartbeat pings run every 30 s; slow consumers are disconnected with code 1013. |
 | M4 — Over predictions | One prediction per fan per over per innings per cycle. The upcoming over stays open until its first legal ball, then locks; a request for a non-open over returns 409 `prediction_locked`. Buckets are `0-5`, `6-10`, and `11+`, scored over the over's total runs (including extras): 10 points for the exact bucket, 3 for an adjacent bucket, 0 otherwise. A live leaderboard ranks by points, then exact hits, then earliest prediction. |
 | M5 — Chat | `5` messages per `10` seconds per fan per match via an in-process sliding-window limiter (429 `rate_limited` with `Retry-After`). Messages are moderated before being stored or broadcast; blocked messages return 422 `moderation_blocked`. |
-| M6 — Commentary and Q&A | One short commentary line is generated per ball after the ball is already persisted and on the wire; generation is queued, bounded, and falls back to a grounded template. "Ask the match" classifies the question into a supported intent, builds a typed fact sheet from stored data, and refuses out-of-scope questions without inventing numbers. |
-| M7 — UI and accessibility | Responsive mobile-first tabs for Live, Predict, Chat, Ask AI, Table, and Scorecard, with skeleton loading, empty states, retry/error states, and an offline banner. WAI-ARIA tabs with roving tabindex (arrow/Home/End keys), skip link, labelled regions, focusable scrollable tables, `aria-live` ball/chat/answer announcements, and keyboard-friendly forms. |
+| M6 — Commentary and Q&A | One short commentary line is generated per ball after the ball is already persisted and on the wire; generation is queued, bounded, and falls back to a grounded template. “Ask the match” classifies questions into supported intents, builds a typed fact sheet from stored data, and refuses out-of-scope questions without inventing numbers. |
+| M7 — UI and accessibility | Responsive mobile-first tabs for Live, Predict, Chat, Ask AI, Table, and Scorecard, with skeleton loading, empty states, retry/error states, and an offline banner. The dark stadium-green interface uses lime and amber accents with self-hosted Space Grotesk, Inter, and JetBrains Mono fonts. The scoreboard compacts on non-live tabs and hides secondary stats on phones; the ball feed pages 16 deliveries at a time with “Show older” and over separators, and the mobile header stays on one 62px row. WAI-ARIA tabs with roving tabindex (arrow/Home/End keys and auto-centering the active tab), skip link, labelled regions, focusable scrollable tables, `aria-live` ball/chat/answer announcements, 16px inputs, touch targets, and keyboard-friendly forms support mobile and assistive use. |
 | G1 — Redis pub/sub bus | `REDIS_URL` enables an `ioredis`-backed pub/sub bus for cross-instance WebSocket fan-out, with local delivery first and graceful degradation to in-process fan-out if Redis is unreachable. Implemented but not runtime-tested here because no `redis-server` is available. |
-| G2 — Innings summaries | At the end of each innings, a summary with three highlights is generated off the hot path from stored batting, bowling, over, and boundary facts, persisted, and broadcast. Cycle resets keep ball history, keep `seq` increasing, and the demo loops. |
+| G2 — Innings summaries | At the end of each innings, a summary with three highlights is generated off the hot path from stored batting, bowling, over, and boundary facts, persisted, and broadcast. Cycle resets keep the latest five cycles of ball history, keep `seq` increasing, and the demo loops. |
 
 Bonus features present in the tree:
 
 - **Wicket notifications** — opt-in browser notifications, requested on demand and remembered in `localStorage` (`krikbuzz.notify.v1`).
 - **PWA offline shell** — `manifest.webmanifest`, an app-shell service worker (`public/sw.js`, registered in production builds), and a `localStorage` scorecard snapshot (`krikbuzz.scorecard.v1.<matchId>`) used when the server cannot be reached.
-- **Voice input** — optional Web Speech API speech recognition in the Ask panel (`SpeechRecognition` / `webkitSpeechRecognition`) plus "Read aloud" via `speechSynthesis`, both progressive enhancements.
+- **Voice input** — optional Web Speech API recognition in the Ask panel and “Read aloud” via `speechSynthesis`, both progressive enhancements.
 - **Optional LLMs with deterministic fallback** — see [AI design](#ai-design).
 
 ## Quick start
@@ -67,7 +69,7 @@ Useful URLs in development:
 | WebSocket | `ws://localhost:4000/ws?matchId=demo&since=0` |
 | Web client (Vite) | <http://localhost:5173> |
 
-Storage is zero-config by default. With `DATABASE_URL` empty, the API uses embedded PGlite at `PGLITE_PATH` (default `apps/api/data/pglite`, gitignored); set `PGLITE_PATH=:memory:` for an ephemeral database. Setting `DATABASE_URL` switches the API to hosted Postgres (`pg` Pool), which is how Neon is used in production.
+Storage is zero-config by default. With `DATABASE_URL` empty, the API uses embedded PGlite at `PGLITE_PATH` (default `apps/api/data/pglite`, gitignored); set `PGLITE_PATH=:memory:` for an ephemeral database. Setting `DATABASE_URL` switches the API to hosted Postgres through a `pg` pool.
 
 The admin account is created on boot if missing:
 
@@ -85,7 +87,7 @@ All values are optional and parsed in `apps/api/src/config.ts`.
 | --- | --- | --- |
 | `PORT` | `4000` | HTTP/WS listen port. |
 | `HOST` | `0.0.0.0` | Listen address. |
-| `DATABASE_URL` | empty | Hosted Postgres connection string (Neon). When set, takes precedence over PGlite. |
+| `DATABASE_URL` | empty | Hosted Postgres connection string. When set, takes precedence over PGlite. |
 | `PGLITE_PATH` | `apps/api/data/pglite` | Embedded PGlite data directory used when `DATABASE_URL` is empty; `:memory:` is ephemeral. |
 | `JWT_SECRET` | `krikbuzz-dev-secret-change-me` in code (`.env.example` suggests `dev-only-change-me-please`) | HMAC secret for bearer tokens. |
 | `JWT_TTL_SECONDS` | `604800` (7 days) | Token lifetime. |
@@ -95,13 +97,15 @@ All values are optional and parsed in `apps/api/src/config.ts`.
 | `SIMULATOR` | `on` | Start the background demo simulator; set to `off`, `false`, `0`, or `no` to disable. |
 | `BALL_INTERVAL_MS` | `2000` | Interval between simulated balls; clamped to a minimum of 500 ms. |
 | `REDIS_URL` | empty | Optional Redis pub/sub URL for multi-instance WebSocket fan-out. |
-| `LLM_PROVIDER` | empty | `groq`, `openrouter`, `gemini`, or `openai` for an OpenAI-compatible endpoint (for example Mistral); `.env.example` includes free-tier examples. With no key, template mode is used. |
-| `GROQ_API_KEY` | empty | Groq API key. |
-| `OPENROUTER_API_KEY` | empty | OpenRouter API key. |
-| `GEMINI_API_KEY` | empty | Gemini API key. |
-| `LLM_MODEL` | empty | Model override; defaults are `openai/gpt-oss-20b` (Groq), `google/gemma-4-31b-it:free` (OpenRouter), `gemini-3.5-flash-lite` (Gemini), and `gpt-4o-mini` (OpenAI-compatible). |
-| `LLM_TIMEOUT_MS` | `4500` | Per-request LLM timeout (config only; not listed in `.env.example`). |
-| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | API key and base URL for an OpenAI-compatible endpoint with `LLM_PROVIDER=openai` (for example Mistral); documented in `.env.example`. |
+| `LLM_PROVIDER` | empty | Preferred provider: `groq`, `gemini`, `openrouter`, or `openai` for an OpenAI-compatible endpoint. Other configured providers can be used as fallbacks. |
+| `LLM_PROVIDERS` | empty | Explicit comma-separated provider order and subset, such as `groq,gemini`. |
+| `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | empty | Provider API keys. |
+| `LLM_MODEL` | empty | Model override for the first configured provider. |
+| `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL`, `OPENAI_MODEL` | empty | Per-provider model overrides. |
+| `LLM_TIMEOUT_MS` | `12000` | Per-request LLM timeout. |
+| `LLM_COOLDOWN_MS` | `60000` | Default cooldown after provider failures without a retry hint. |
+| `LLM_BACKGROUND_INTERVAL_MS` | `120000` | Minimum interval between routine background calls (commentary and summaries); `0` disables rationing. Ask and moderation are not rationed. |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | API key and base URL for an OpenAI-compatible endpoint (for example Mistral). |
 | `CORS_ORIGIN` | `*` | Allowed CORS origin, or a comma-separated list. |
 | `WEB_DIST` | `apps/web/dist` | Directory of the built web client served by the API. |
 
@@ -109,7 +113,7 @@ The Vite dev proxy target is controlled separately by `API_URL` in `apps/web/vit
 
 ## Architecture
 
-For component-level diagrams, the delivery hot path, consistency guarantees, and the scaling roadmap, see [ARCHITECTURE.md](./ARCHITECTURE.md).
+For component-level diagrams, the delivery hot path, consistency guarantees, and scaling roadmap, see [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ```text
 krikbuzz/
@@ -128,19 +132,19 @@ krikbuzz/
 ├── apps/web/
 │   ├── src/                  React 19 app: components, pages, hooks, auth, lib
 │   └── public/               manifest.webmanifest, sw.js, icon.svg
-├── scripts/                  tracked smoke.mjs and fanout-50.mjs
-├── graphify-out/             tracked graph.json, GRAPH_REPORT.md, graph.html, manifest.json (cache gitignored)
-├── memory/                   tracked Headroom memory seed (krikbuzz-memories.json)
-└── AGENTS.md                 repo-root agent workflow companion document
+├── scripts/                  smoke.mjs, fanout-50.mjs, keepalive.mjs
+├── graphify-out/             tracked graph.json, GRAPH_REPORT.md, graph.html, manifest.json
+├── memory/                   tracked Headroom memory seed
+└── HOSTING.md                Render Blueprint deployment and free-tier guide
 ```
 
 **HTTP request path.** A route parses and validates input, a guard resolves the bearer token and re-reads the user from the database (`requireAuth` / `requireAdmin`), then the route calls `Store`. `Store.transaction()` uses `AsyncLocalStorage` so nested store calls join the active transaction without threading a client through every method. Writes that change the score run inside `Engine.applyDelivery`, which locks the match row, commits, and only then publishes events.
 
-**Persistence.** `PgDatabase` uses a `pg` Pool (`max: 8`) and explicit `BEGIN`/`COMMIT`/`ROLLBACK` against Neon. `PGliteDatabase` is single-connection, so all queries and transactions are serialised through a promise queue to keep transactions isolated. The same PostgreSQL-dialect DDL runs on both.
+**Persistence.** `PgDatabase` uses a `pg` pool (`max: 8`) and explicit `BEGIN`/`COMMIT`/`ROLLBACK` against hosted Postgres. `PGliteDatabase` is single-connection, so all queries and transactions are serialised through a promise queue to keep transactions isolated. The same PostgreSQL-dialect DDL runs on both.
 
-**Ball hot path.** The simulator's in-process mutex serialises timer ticks and admin `step()` calls. For each ball, the engine locks the match row, allocates `maxSeq + 1`, writes the ball with its post-ball score, updates the innings and match progress, scores the completed over, and commits. The hub then broadcasts `{ type: "ball", ... }`, followed by prediction results and leaderboard events when applicable. Commentary and innings summaries run asynchronously after the commit and never delay the feed.
+**Ball hot path.** The simulator's in-process mutex serialises timer ticks and admin `step()` calls. For each ball, the engine locks the match row, allocates `maxSeq + 1`, writes the ball with its post-ball score, updates the innings and match progress, scores the completed over, and commits. The hub then broadcasts `{ type: "ball", ... }`, followed by prediction results and leaderboard events when applicable. Commentary and innings summaries run asynchronously after the commit and never delay the feed. Ball history is pruned to the latest five cycles on cycle rollover; the retained history preserves increasing sequence numbers.
 
-**WebSocket path.** The `/ws` upgrade performs an async match lookup, then registers the client with the hub *before* reading the backlog. It sends `hello` with the latest state and sequence, replays balls from `since` in batches of 100 (yielding between batches), and buffers live events in `LiveClient.pending` until `markReady()` flushes them. The client deduplicates by `seq`, drops `seq <= lastSeq`, and reconnects immediately on a detected sequence gap.
+**WebSocket path.** The `/ws` upgrade performs an async match lookup, then registers the client with the hub before reading the backlog. It sends `hello` with the latest state and sequence, replays balls from `since` in batches of 100 (yielding between batches), and buffers live events in `LiveClient.pending` until `markReady()` flushes them. The client deduplicates by `seq`, drops `seq <= lastSeq`, and reconnects immediately on a detected sequence gap.
 
 ## Database
 
@@ -157,9 +161,7 @@ Schema is created automatically at boot in `apps/api/src/db/database.ts` with `C
 | `innings_summaries` | Generated summaries with JSON highlights, scoped by cycle and innings. |
 | `meta` | Generic key/value metadata. |
 
-The hosted database is a provisioned Neon project (`royal-band-29244294`, database `krikbuzz`, AWS `us-east-1`, PostgreSQL 17). Its connection string exists only in the local gitignored `.env`; it is deliberately not reproduced here. Local development and the test suite use PGlite (`PGLITE_PATH`, or in-memory), so no database server is needed.
-
-The original scaffold used Node's built-in `node:sqlite` `DatabaseSync`. The current persistence layer was migrated to a PostgreSQL dialect so the same `Store` code runs against embedded PGlite locally and Neon in production; no SQLite code remains in the tree.
+Ball rows older than the five-cycle retention window are pruned during cycle rollover. Users, predictions, chat messages, and innings summaries are retained.
 
 ## API reference
 
@@ -280,15 +282,17 @@ The server sends a ping every 30 s and terminates a socket that misses a pong. A
 
 ## AI design
 
-**Providers.** `LLM_PROVIDER` selects `groq`, `openrouter`, `gemini`, or `openai` for any OpenAI-compatible endpoint (for example Mistral with `OPENAI_BASE_URL`). Current free-tier default models are `openai/gpt-oss-20b` (Groq), `google/gemma-4-31b-it:free` (OpenRouter), and `gemini-3.5-flash-lite` (Gemini); `openai` defaults to `gpt-4o-mini`. Override any of them with `LLM_MODEL`. Without a key, `createLlm()` returns a disabled client and all features use deterministic templates. Provider calls are bounded by `LLM_TIMEOUT_MS`.
+**Providers.** `LLM_PROVIDER` sets the preferred provider; `LLM_PROVIDERS` can set an explicit order and subset. Supported providers are Groq, Gemini, OpenRouter, and OpenAI-compatible endpoints (for example Mistral with `OPENAI_BASE_URL`). Default models are `openai/gpt-oss-20b` (Groq), `gemini-3.5-flash-lite` (Gemini), `google/gemma-4-31b-it:free` (OpenRouter), and `gpt-4o-mini` (OpenAI-compatible). Per-provider `*_MODEL` settings override the defaults; the single `LLM_MODEL` override applies to the first configured provider only, so it cannot break a fallback provider's model.
 
-Free-tier quotas are small next to a ball every 2 s (about 43,200 balls/day). `.env.example` recommends Groq (30 requests/min, 1,000 requests/day, no card) and Gemini (free tier with per-model limits in AI Studio). Calls that are rate-limited or fail fall back to deterministic grounded templates, so the app keeps working; live provider calls were not tested in this environment.
+When multiple keys are configured, the providers are tried in order. A failing or rate-limited provider is put in cooldown, using provider retry hints where available, and later providers are tried. If no provider succeeds, callers use grounded templates.
 
-**Commentary.** One line per ball, generated after the ball has been committed and broadcast. The queue allows concurrency 2 and at most 40 pending items; when the model is behind, a template line is emitted instead. Model text is accepted only if it is one line, within length limits, and every number appears in the ball facts; otherwise `templateCommentary()` produces a grounded one-liner. The text is persisted on the ball and published as a `commentary` event.
+Routine commentary and summaries are rationed by `LLM_BACKGROUND_INTERVAL_MS` (default 120000 ms, at most one background call per two minutes per process, about 720 per day). Interactive Ask and chat moderation are not rationed. This leaves quota for fan-triggered features while most live balls receive template commentary.
 
-**Ask the match.** The route builds a typed fact sheet from the database: innings and match state, score and run rates, target and required rate, top scorer, best bowler, over scores, last wicket, boundaries, striker, leaderboard leader, latest summary, and per-player batting/bowling figures. Questions are classified into intents (`score`, `top_scorer`, `wickets`, `run_rate`, `required_rate`, `last_over`, `last_wicket`, `boundaries`, `best_bowler`, `player_batting`, `player_bowling`, `leaderboard`, `result`, `target`, `striker`, `overs`, `summary`, `unknown`). Template answers format only stored numbers. When an LLM is enabled it may classify previously unknown questions or rephrase an already-verified answer; `numbersAreGrounded()` checks every numeric token in the output against the fact sheet and falls back to the template on mismatch. Out-of-scope, predictive, weather, and unknown-player questions return a refusal with no digits.
+**Ask the match.** The route builds a typed fact sheet from the database: innings and match state, score and run rates, target and required rate, top scorer, best bowler, over scores, last wicket, boundaries, striker, leaderboard leader, latest summary, and per-player batting/bowling figures. Questions are classified into supported intents (`score`, `top_scorer`, `wickets`, `run_rate`, `required_rate`, `last_over`, `last_wicket`, `boundaries`, `best_bowler`, `player_batting`, `player_bowling`, `leaderboard`, `result`, `target`, `striker`, `overs`, `summary`, `unknown`). The out-of-scope guard refuses questions about other seasons or tournaments, predictions, and unrelated chit-chat without digits; those questions skip LLM classifier rescue. For supported questions, an LLM can classify or rephrase an answer, but `numbersAreGrounded()` checks every numeric token against the fact sheet and falls back to a deterministic template if any number is ungrounded.
 
-**Moderation.** A fast heuristic checks abuse, harassment, hate speech, threats, and insults with basic leetspeak normalisation; an optional LLM adds a `SAFE`/`ABUSE` classification. Moderation only classifies and never transforms chat text, and a model failure allows the message rather than blocking chat entirely.
+**Commentary.** Commentary is queued after the ball is persisted and broadcast, with concurrency 2 and at most 40 pending items. Calls are rationed as background work; when the model is unavailable, over quota, or skipped by the budget, a grounded template is emitted. Model text must be one line, within length limits, end with sentence punctuation, and contain only numbers present in the ball facts.
+
+**Moderation.** A fast heuristic checks abuse, harassment, hate speech, threats, and insults with basic leetspeak normalisation; an optional LLM adds a `SAFE`/`ABUSE` classification. Moderation only classifies and never transforms chat text. A model failure allows the message through the heuristic rather than blocking chat entirely.
 
 **Innings summaries.** At innings end, the summary service reads stored batting/bowling cards, over scores, and boundaries, writes at most two sentences plus three highlights, optionally rephrases under the same numeric guard, persists the result, and publishes an `innings_summary` event. Generation is scheduled off the hot path and is idempotent per cycle/innings.
 
@@ -300,7 +304,7 @@ pnpm -r test         # Vitest across all packages
 pnpm build           # tsup API bundle + Vite web build
 ```
 
-Verified results on disk: typecheck and build pass; all **81 tests pass** — shared 11, API 49 against in-memory PGlite, web 21.
+Verified results from this session: `pnpm -r typecheck` passes; `pnpm test` passes with 98 tests (shared 11, API 66 across 8 files using in-memory PGlite, web 21 across 2 files); and `pnpm build` succeeds.
 
 ```bash
 # End-to-end contract check against a running server
@@ -308,41 +312,35 @@ BASE_URL=http://localhost:4000 pnpm smoke
 
 # 50 concurrent WebSocket fans must receive one live ball in under 1 s
 pnpm smoke:50
+
+# Health probe for a hosted instance
+APP_URL=https://your-service.onrender.com pnpm keepalive
 ```
 
-Both verification scripts are tracked in `scripts/`. `scripts/smoke.mjs` exercises health, match listing, signup/login/me, seeded admin login, fan 403 on `/simulate`, WebSocket replay and live ball fan-out (under 1 s), ball and state endpoints, prediction acceptance/duplicate/lock, leaderboard, chat storage/history/moderation, grounded Ask answers and refusal, and the commentary line on a new ball. In the final local run against the built API serving `apps/web/dist` on PGlite, it passed **28/28 checks**. `scripts/fanout-50.mjs` connects fans with `since=<latestSeq>`, simulates one ball, and reports min/avg/max latency and spread; the final run passed **50/50 fans** receiving that ball within 1000 ms (min 8 ms, avg 9 ms, max 9 ms, spread 1 ms).
+The smoke script checks health, match listing, signup/login/me, seeded admin login, fan 403 on `/simulate`, WebSocket replay and live ball fan-out, ball and state endpoints, prediction acceptance/duplicate/lock, leaderboard, chat storage/history/moderation, grounded Ask answers and refusal, and commentary on a new ball. The keep-alive script probes `<APP_URL>/api/health`; it expects HTTP 200 and `{"status":"ok"}`.
 
-Browser verification was performed with Playwright at desktop 1280x900 and mobile 390x844: scoreboard and tabs rendered, live WebSocket feed updated, no horizontal overflow, signup → chat → Ask flow worked, and no console errors were observed.
+Against the production single-origin server with in-memory PGlite and LLM template mode, `scripts/smoke.mjs` passed 28/28 checks. Playwright browser E2E passed checks for WebSocket connection and live updates, signup/session, locked prediction, chat, grounded and refused Ask, leaderboard, scorecard tables, skip-link focus, tab arrow navigation, offline banner, accessibility labels, and no console errors. The viewport audit at 390×844, 820×1180, and 1440×900 found no horizontal overflow, loaded all three self-hosted fonts, and confirmed mobile tabs auto-center the active tab.
+
+Live AI was also verified with Groq (`openai/gpt-oss-20b`) and Gemini (`gemini-3.5-flash-lite`): both returned SAFE moderation and commentary, grounded Ask worked, and an invalid Groq key failed over to Gemini. These checks used local credentials; no keys are included in the repository.
 
 ## Development workflow
 
 - Run `pnpm -r typecheck`, `pnpm -r test`, and `pnpm build` before every commit.
-- Update `README.md` via the `docs-writer` agent before each commit so documentation matches the change.
-- Never commit `.env`; only `.env.example` is tracked. Keep local Neon credentials in the gitignored file.
+- Update `README.md` before each commit so documentation matches the change.
+- Never commit `.env`; only `.env.example` is tracked.
 - After code changes, refresh the graph with `graphify update .` and regenerate the report/HTML with `graphify cluster-only . --no-label`; when durable project facts change, update `memory/krikbuzz-memories.json` and re-import it into Headroom.
 
 ## Deployment status and plan
 
-Current state:
+The source is the public GitHub repository at <https://github.com/aayusharyaiam/krikbuzz>. A free single-origin Render deployment is prepared: `render.yaml` defines the web service, `scripts/keepalive.mjs` probes health, and `.github/workflows/keepalive.yml` runs every 10 minutes using the repository variable `APP_URL`. Setup and provider limits are covered in [HOSTING.md](./HOSTING.md).
 
-- The source is a public GitHub repository at <https://github.com/aayusharyaiam/krikbuzz>, created and pushed with `gh repo create krikbuzz --public`. This is the repository URL, not a hosted application URL.
-- Neon project `royal-band-29244294` (`krikbuzz`, `aws-us-east-1`, PostgreSQL 17) is provisioned. `DATABASE_URL` lives only in the local gitignored `.env`.
-- Vercel CLI is not authenticated here (`vercel whoami` reports "Logged out"). More importantly, the API is a long-lived Fastify + `ws` server with an in-process simulator, so it is not compatible with Vercel serverless functions as-is. Vercel could host only the built static frontend (`apps/web/dist`) while the API runs elsewhere; that split would require adding explicit frontend API/WS URL configuration, which does not exist today. A live deployment therefore still requires either `vercel login` for the static frontend or a persistent API host backed by Neon.
+No public live deployment URL exists yet. Render Free sleeps after 15 minutes without inbound traffic and allows 750 instance hours per workspace each month; the scheduled keep-alive uses nearly all of that allowance if the service stays awake all month. Neon Free provides 1 GB storage but about 100 CU-hours monthly, so a continuously active simulator exceeds that compute allowance partway through the month. [HOSTING.md](./HOSTING.md) recommends Supabase Free for a round-the-clock free demo, or intermittent use with Neon. The service is single-instance; multi-instance fan-out requires Redis and a single simulator leader.
 
-Recommended topology: deploy the API — which already serves the built web client — on a persistent container/VM host with WebSocket support and sticky sessions (for example Fly.io, Render, Railway, or ECS), backed by Neon. Enable `REDIS_URL` when running more than one instance for cross-instance fan-out. Alternatively, deploy the web bundle to Vercel and point it at an API hosted separately. Keep the simulator single-leader in any multi-instance setup.
-
-Concrete next steps:
-
-1. Push further changes to the public repository at <https://github.com/aayusharyaiam/krikbuzz>.
-2. Either `vercel login` and deploy `apps/web/dist` for a frontend-only host, or deploy the API bundle on a persistent host that serves the web build.
-3. Set `DATABASE_URL`, `JWT_SECRET`, and admin credentials on the API host; enable `REDIS_URL` if scaling out.
-4. Run `BASE_URL=<deployed-url> pnpm smoke` and `pnpm smoke:50` against the deployment.
-
-No public live URL has been deployed yet.
+The API is a long-lived Fastify and WebSocket process with an in-process simulator, so it cannot run unchanged on Vercel serverless functions. Vercel CLI is logged out in this environment.
 
 ## Memory and context tooling
 
-**Graphify** (`graphify` / `graphify-mcp`, version 0.9.128) is installed and its graph is committed in `graphify-out/` (tracked: `graph.json`, `GRAPH_REPORT.md`, `graph.html`, `manifest.json`; the cache directory is gitignored): 699 nodes, 1668 edges, 33 communities, 95% extracted and 5% inferred. Use the graph before grepping for architecture questions. Open `graphify-out/graph.html` for the interactive view, or read `GRAPH_REPORT.md`; god nodes include `Store`, `buildApp()`, `Ball`, `AppContext`, `MatchState`, `Hub`, `MatchSocket`, `LlmClient`, `Simulator`, and `InningsSummary`.
+**Graphify** (`graphify` / `graphify-mcp`, version 0.9.128) is installed and its graph is committed in `graphify-out/` (tracked: `graph.json`, `GRAPH_REPORT.md`, `graph.html`, `manifest.json`; the cache directory is gitignored): 793 nodes, 1804 edges, 38 communities. Use the graph before grepping for architecture questions. Open `graphify-out/graph.html` for the interactive view, or read `GRAPH_REPORT.md`; god nodes include `Store`, `buildApp()`, `Ball`, `AppContext`, `MatchState`, `Hub`, `MatchSocket`, `LlmClient`, `Simulator`, and `InningsSummary`.
 
 ```bash
 graphify query "How does a ball flow from the simulator to WebSocket fans?"
@@ -352,7 +350,7 @@ graphify update .                      # incremental; docs/config-only edits rep
 graphify cluster-only . --no-label     # regenerate report/HTML without an LLM
 ```
 
-**Headroom** (`headroom-ai` 0.46.0, installed with `uv tool install --python 3.13 headroom-ai`, binary `headroom`) stores durable project memories. Six memories are seeded in the tracked `memory/krikbuzz-memories.json` and imported into the gitignored `.headroom/memory.db` as well as `~/.headroom/memory.db`; `headroom memory stats` reports 6 USER-scope memories.
+**Headroom** (`headroom-ai` 0.46.0, installed with `uv tool install --python 3.13 headroom-ai`, binary `headroom`) stores durable project memories. Eight memories are seeded in the tracked `memory/krikbuzz-memories.json` and imported into the gitignored `.headroom/memory.db` and global store.
 
 ```bash
 headroom memory import memory/krikbuzz-memories.json --force --db-path .headroom/memory.db
@@ -361,37 +359,36 @@ headroom memory list --db-path .headroom/memory.db
 headroom memory stats
 ```
 
-`headroom proxy` (context compression proxy) and `headroom mcp` (retrieve/compress MCP server) are available but are not wired into the application runtime. `AGENTS.md` is the repo-root companion agent workflow document tracked in this commit: it covers graph-first navigation, Headroom memory import/refresh commands, repository conventions, and deployment blockers.
+`headroom proxy` (context compression proxy) and `headroom mcp` (retrieve/compress MCP server) are available but are not wired into the application runtime. `AGENTS.md` is the repo-root companion agent workflow document.
 
 ## Engineering walkthrough answers
 
 **A fan reconnects after missing balls — how do they catch up?**
 
-The client reconnects to `/ws?matchId=demo&since=<lastSeq>`. On the server, the socket is registered with the hub *before* the async backlog read, so nothing published in the meantime is lost. The server sends `hello` with the latest state and sequence, reads `listBallsSince(matchId, since)`, and replays those balls in `seq` order in batches of 100. Live events arriving during replay are queued in `LiveClient.pending` (bounded at 10,000 messages) and flushed by `markReady()` after the backlog, so replay and live traffic never interleave out of order. A ball committed during the replay window can appear in both the backlog and the queued live stream; the client dedupes by `seq`, never advances its cursor from `hello`, and immediately reconnects on a sequence gap. Chat, leaderboard, and predictions are not replayed over the socket, so the client refreshes them from `/state` on reconnect. The result is gap-free, in-order delivery to application state.
+The client reconnects to `/ws?matchId=demo&since=<lastSeq>`. On the server, the socket is registered with the hub before the async backlog read, so nothing published in the meantime is lost. The server sends `hello` with the latest state and sequence, reads `listBallsSince(matchId, since)`, and replays those balls in `seq` order in batches of 100. Live events arriving during replay are queued in `LiveClient.pending` (bounded at 10,000 messages) and flushed by `markReady()` after the backlog, so replay and live traffic never interleave out of order. A ball committed during replay can appear in both the backlog and queued live stream; the client deduplicates by `seq`, never advances its cursor from `hello`, and immediately reconnects on a sequence gap. Chat, leaderboard, and predictions are not replayed over the socket, so the client refreshes them from `/state` on reconnect. The result is gap-free, in-order delivery to application state while retained ball history is available.
 
 **How do we stop the AI from inventing stats?**
 
-Grounding by construction. "Ask the match" builds a typed fact sheet from stored data only (scorecard, innings, over scores, batting and bowling cards, last wicket, boundaries, leaderboard, summaries). The route is intent-classified, and template answers only format numbers that are already in those facts. When an LLM is enabled, it can classify or rephrase but cannot add facts: `numbersAreGrounded()` extracts every numeric token from the model output and rejects it unless each number appears in the fact sheet, falling back to the verified template on mismatch, error, or refusal wording. Unanswerable or out-of-scope questions return a refusal containing no digits. Commentary and summaries use only persisted ball and innings facts under the same guard, and moderation is classification only.
+Grounding by construction. “Ask the match” builds a typed fact sheet from stored data only (scorecard, innings, over scores, batting and bowling cards, last wicket, boundaries, leaderboard, summaries). Template answers only format numbers already in those facts. When an LLM is enabled, it can classify or rephrase but cannot add facts: `numbersAreGrounded()` extracts numeric tokens from model output and rejects any number absent from the fact sheet, falling back to the verified template. Out-of-scope questions return a refusal without digits. Commentary and summaries use persisted ball and innings facts under the same guard; moderation is classification only.
 
 **What breaks first at 100,000 concurrent fans?**
 
-The first ceilings are structural, not algorithmic:
+The first ceilings are structural:
 
-- A single Node process event loop, a single in-memory hub, and per-socket send queues; `bufferedAmount` memory/backpressure is bounded by disconnecting slow clients, but 100k sockets still need a gateway fleet.
-- The Postgres connection pool (`pg` max 8) and one transaction per ball with `FOR UPDATE` plus a synchronous commit before broadcast; Neon pooled connections and commit latency become the throughput ceiling.
-- A single in-process simulator protected by a mutex. It is not horizontally scalable: running it on several instances without leader election would generate duplicate balls. The Redis bus relays messages across instances but does not solve per-instance socket fan-out or simulator duplication.
-- Naive reconnects with `since=0` replaying full history, plus unbatched database reads, chat/prediction write load, an in-process sliding-window rate limiter, and HTTP/JWT connection limits.
+- A single Node process event loop, in-memory hub, and per-socket send queues. Slow consumers are disconnected when buffers exceed the limit, but 100,000 sockets still require a gateway fleet.
+- The Postgres connection pool (`pg` max 8) and one transaction per ball with `FOR UPDATE` plus synchronous commit before broadcast.
+- A single in-process simulator protected by a mutex. Running it on several instances without leader election would generate duplicate balls. Redis relays messages across instances but does not solve per-instance socket fan-out or simulator duplication.
+- Reconnects replaying history, database reads, chat and prediction writes, an in-process sliding-window rate limiter, and HTTP/JWT connection limits.
 
-Mitigations, in order: (1) separate WebSocket gateway fleet behind sticky L4 load balancing, using the existing Redis pub/sub bus (G1) for cross-instance message relay; (2) move the simulator to one leader/worker/job guarded by an advisory lock; (3) cache the hot match snapshot and leaderboard instead of querying per connection; (4) batch or stream per-ball events and fan out via Redis/NATS cluster or streams; (5) keep per-socket queues bounded and drop stalled consumers as today; (6) scale API instances horizontally with PgBouncer/Neon pooling; (7) serve the static web build from a CDN; (8) add connection limits and replay pagination. Watch p99 fan-out latency, event-loop lag, open WebSocket count, database pool wait time, and pub/sub lag.
+Mitigations: separate a WebSocket gateway fleet behind sticky L4 load balancing and use the Redis bus for cross-instance relay; run the simulator on one leader guarded by an advisory lock; cache the hot match snapshot and leaderboard; batch or stream events; keep per-socket queues bounded; scale APIs with connection pooling; serve the static web build from a CDN; and add connection limits and replay pagination. Watch p99 fan-out latency, event-loop lag, open WebSocket count, database pool wait time, and pub/sub lag.
 
 ## Known limitations and notes
 
-- The Redis pub/sub path (G1) is implemented but was not runtime-tested here: no `redis-server` is available.
-- No LLM API keys are configured, so deterministic template mode is the verified path. Provider adapters exist but were not live-tested.
-- PGlite is single-connection and serialises operations through a queue, which makes the API test suite slower than a pooled database run; it keeps tests self-contained.
-- Vercel deployment is blocked by missing login credentials and by the API's long-lived WebSocket/simulator design; no public live deployment exists yet even though the source repository is public on GitHub.
-- In this sandbox the system resolver could not resolve the Neon hostname directly. DNS-over-HTTPS resolved the address and a `pg` query to Neon succeeded with a `NODE_OPTIONS` DNS preload; no DNS workaround is included in application code and normal deployments should not need one.
-- The application is a coding-challenge demo, not production hardened: the chat rate limiter is in-process, secrets are development defaults unless overridden, and horizontal scaling requires the topology described above.
+- Redis pub/sub (G1) is implemented but not runtime-tested here because no `redis-server` is available.
+- Provider failover and live Groq and Gemini calls were verified in December 2026; OpenRouter and OpenAI-compatible providers are implemented but were not part of that live verification.
+- Ball history is limited to the latest five cycles; older deliveries cannot be replayed and are absent from the feed. Users, predictions, chat messages, and innings summaries are retained.
+- The application is a coding-challenge demo, not production hardened: chat rate limiting is in-process, development secrets must be replaced, and horizontal scaling requires the topology described above.
+- No public live application URL has been deployed yet.
 
 ## License and credits
 

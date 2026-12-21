@@ -1,7 +1,7 @@
 [
   {
     "id": "kb-mem-architecture",
-    "content": "Krikbuzz Live is a pnpm monorepo: packages/shared (types + cricket rules), apps/api (Fastify + ws + simulator + AI), apps/web (React 19 + Vite PWA). Storage uses PostgreSQL via pg when DATABASE_URL is set (Neon hosted) or embedded PGlite at PGLITE_PATH for zero-setup local dev/tests.",
+    "content": "Krikbuzz Live is a pnpm monorepo: packages/shared (types + cricket rules), apps/api (Fastify + ws + simulator + AI), apps/web (React 19 + Vite PWA). Storage uses PostgreSQL via pg when DATABASE_URL is set (Neon/Supabase hosted) or embedded PGlite at PGLITE_PATH for zero-setup local dev/tests.",
     "user_id": "krikbuzz",
     "importance": 0.95,
     "entity_refs": [
@@ -55,7 +55,7 @@
   },
   {
     "id": "kb-mem-ai-grounding",
-    "content": "AI commentary, 'Ask the match', moderation and innings summaries use an optional LLM provider (groq/openrouter/gemini) but always fall back to deterministic grounded templates. Ask answers are built from stored facts only; numbersAreGrounded guards LLM output against inventing stats and unanswerable questions return a refusal.",
+    "content": "AI commentary, 'Ask the match', chat moderation and innings summaries use optional LLM providers in ordered failover (LLM_PROVIDERS, default groq:openai/gpt-oss-20b then gemini:gemini-3.5-flash-lite when keys exist) with per-provider cooldowns honouring Retry-After/reset hints, and always fall back to deterministic grounded templates. Routine background calls (commentary, summaries) are rationed by LLM_BACKGROUND_INTERVAL_MS (default 120000ms); interactive Ask and moderation are never rationed. Ask answers come from a typed fact sheet of stored match data; numbersAreGrounded rejects any LLM output with ungrounded numbers, and out-of-scope questions (other tournaments/seasons/predictions/chit-chat) return a digit-free refusal. Live-verified Dec 2026 with Groq + Gemini keys.",
     "user_id": "krikbuzz",
     "importance": 0.95,
     "entity_refs": [
@@ -83,7 +83,7 @@
   },
   {
     "id": "kb-mem-commands",
-    "content": "Run locally with `pnpm install`, `pnpm dev` (API :4000, web :5173) or `pnpm build && pnpm start`. Tests: `pnpm test` (shared 11, API 49 on PGlite, web 21). Smoke: `BASE_URL=http://localhost:4000 pnpm smoke`; fan-out: `pnpm smoke:50`. Admin login: admin@krikbuzz.dev / admin12345.",
+    "content": "Run locally with `pnpm install`, `pnpm dev` (API :4000, web :5173) or `pnpm build && pnpm start`. Tests: `pnpm test` (shared 11, API 66 on PGlite, web 21 = 98). Smoke: `BASE_URL=http://localhost:4000 pnpm smoke`; fan-out: `pnpm smoke:50`; keep-alive probe: `APP_URL=https://host pnpm keepalive`. Admin login: admin@krikbuzz.dev / admin12345 (override with ADMIN_EMAIL/ADMIN_PASSWORD).",
     "user_id": "krikbuzz",
     "importance": 0.85,
     "entity_refs": [
@@ -110,7 +110,7 @@
   },
   {
     "id": "kb-mem-env-blockers",
-    "content": "Neon project royal-band-29244294 (krikbuzz, aws-us-east-1) is provisioned and DATABASE_URL lives only in gitignored .env. The sandbox DNS resolver cannot resolve Neon hosts directly (systemd-resolved/NetworkManager DNS), though DNS-over-HTTPS resolves them and TCP 5432 is reachable; tests use PGlite. Vercel CLI is not authenticated, and the API needs a persistent process for WebSockets + in-process simulator, so Vercel serverless cannot host the API unchanged.",
+    "content": "Neon project royal-band-29244294 (krikbuzz, aws-us-east-1) is provisioned and DATABASE_URL lives only in gitignored .env, along with live GROQ_API_KEY and GEMINI_API_KEY. Neon Free has 1 GB storage but ~100 CU-hours/month compute (~400 active hours at 0.25 CU), so a 24/7 simulator exceeds it mid-month; HOSTING.md recommends Supabase Free for round-the-clock free hosting and explains Neon's limits. The sandbox DNS resolver cannot resolve Neon hosts directly; tests use PGlite. Vercel CLI is logged out and Vercel serverless cannot host the long-lived Fastify/ws/simulator process; use the Render Blueprint instead. No public live deployment URL exists yet.",
     "user_id": "krikbuzz",
     "importance": 0.8,
     "entity_refs": [
@@ -136,7 +136,7 @@
   },
   {
     "id": "kb-mem-graphify",
-    "content": "Graphify knowledge graph lives in graphify-out/ (graph.json, GRAPH_REPORT.md, graph.html) and is refreshed with `graphify update .` then `graphify cluster-only . --no-label`. Query with `graphify query \"...\"`, `graphify explain <node>`, `graphify path A B`. Memory seed for Headroom lives in memory/krikbuzz-memories.json and imports into .headroom/memory.db.",
+    "content": "Graphify knowledge graph lives in graphify-out/ (graph.json, GRAPH_REPORT.md, graph.html) and is refreshed with `graphify update .` then `graphify cluster-only . --no-label`. Current graph: 793 nodes, 1804 edges, 38 communities. Memory seed for Headroom lives in memory/krikbuzz-memories.json and imports into .headroom/memory.db.",
     "user_id": "krikbuzz",
     "importance": 0.75,
     "entity_refs": [
@@ -150,6 +150,63 @@
     "turn_id": null,
     "created_at": "2026-12-21T06:20:25.647553",
     "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-hosting",
+    "content": "Free hosting assets: render.yaml (Render Free web service, oregon, branch master, build `corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build`, start `node apps/api/dist/index.js`, healthCheckPath /api/health, autoDeployTrigger commit, secrets DATABASE_URL/ADMIN_PASSWORD/GROQ_API_KEY/GEMINI_API_KEY with sync:false, generated JWT_SECRET). scripts/keepalive.mjs pings <APP_URL>/api/health and .github/workflows/keepalive.yml runs it on cron `*/10 * * * *` using repo variable APP_URL. HOSTING.md documents Blueprint + manual setup, free-tier math and troubleshooting. Ball history is pruned to the latest RETAIN_BALL_CYCLES=5 cycles (~1 hour) on cycle rollover to bound database storage.",
+    "user_id": "krikbuzz",
+    "importance": 0.92,
+    "entity_refs": [
+      "render.yaml",
+      "scripts/keepalive.mjs",
+      ".github/workflows/keepalive.yml",
+      "HOSTING.md",
+      "apps/api/src/db/store.ts"
+    ],
+    "metadata": {
+      "kind": "deployment"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T08:09:39.000000",
+    "valid_from": "2026-12-21T08:09:39.000000",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-ui",
+    "content": "Web client redesign: self-hosted @fontsource-variable Space Grotesk (display), Inter (body) and JetBrains Mono (data); dark stadium-green + lime/amber broadcast palette with CSS tokens in apps/web/src/styles.css. Scoreboard has a compact mode on non-live tabs (hides secondary stats on phones), Tabs auto-center the active tab, BallFeed pages 16 balls with 'Show older' and over separators, mobile header is a single 62px row. Playwright audits verified 390x844, 820x1180 and 1440x900 viewports with no horizontal overflow, all fonts loaded, and full E2E (WS live updates, signup, predictions, chat, grounded/refused Ask, leaderboard, scorecard, keyboard/skip-link, offline banner, labels, no console errors).",
+    "user_id": "krikbuzz",
+    "importance": 0.88,
+    "entity_refs": [
+      "apps/web/src/styles.css",
+      "apps/web/src/components/BallFeed.tsx",
+      "apps/web/src/components/Scoreboard.tsx",
+      "apps/web/src/components/Tabs.tsx"
+    ],
+    "metadata": {
+      "kind": "ui"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T08:09:39.000000",
+    "valid_from": "2026-12-21T08:09:39.000000",
     "valid_until": null,
     "supersedes": null,
     "superseded_by": null,

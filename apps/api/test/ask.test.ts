@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { BuiltApp } from "../src/app.js";
+import type { LlmClient } from "../src/ai/llm.js";
 import { makeApp, post, signup } from "./helpers.js";
 
 function numbersIn(text: string): string[] {
@@ -42,6 +43,11 @@ describe("Ask the match — grounded answers and refusals", () => {
     expect(unknown.statusCode).toBe(200);
     expect(unknown.json().answer).toContain("stored data");
     expect(unknown.json().intent).toBe("unknown");
+
+    const historical = await ask("Who won the 2011 Cricket World Cup?");
+    expect(historical.statusCode).toBe(200);
+    expect(historical.json().answer).toContain("stored data");
+    expect(historical.json().intent).toBe("unknown");
 
     const empty = await ask("   ");
     expect(empty.statusCode).toBe(400);
@@ -178,6 +184,31 @@ describe("Ask the match — grounded answers and refusals", () => {
       expect(body.grounded).toBe(true);
       expect(body.answer).toContain("I can only answer from this match's stored data");
       expect(numbersIn(body.answer)).toEqual([]);
+    }
+  });
+
+  it("never asks the classifier to rescue out-of-scope questions", async () => {
+    let classifierCalls = 0;
+    const classifier: LlmClient = {
+      enabled: true,
+      provider: "test",
+      model: "test-classifier",
+      async complete() {
+        classifierCalls += 1;
+        return "result";
+      },
+    };
+    const withLlm = await makeApp({ llm: classifier });
+    try {
+      const response = await post(withLlm.app, "/api/matches/demo/ask", {
+        question: "Who won the 2011 Cricket World Cup?",
+      });
+      const body = response.json();
+      expect(body.intent).toBe("unknown");
+      expect(body.answer).toContain("I can only answer from this match's stored data");
+      expect(classifierCalls).toBe(0);
+    } finally {
+      await withLlm.close();
     }
   });
 });

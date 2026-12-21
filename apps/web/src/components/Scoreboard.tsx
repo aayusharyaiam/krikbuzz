@@ -1,12 +1,24 @@
 import { ballLabel, type Ball, type MatchState } from "@krikbuzz/shared";
 import { chaseText, formatDecimal } from "../lib/format";
+import type { ConnectionStatus } from "../lib/ws";
 
 interface ScoreboardProps {
   state: MatchState;
   balls: Ball[];
   offline: boolean;
   savedAt: string | null;
+  connection?: ConnectionStatus;
+  /** Collapse secondary detail while another tab is in view so panel content stays near the top. */
+  compact?: boolean;
 }
+
+const CONNECTION_TEXT: Record<ConnectionStatus, string> = {
+  connecting: "Connecting…",
+  live: "Live",
+  reconnecting: "Reconnecting…",
+  offline: "Offline",
+  closed: "Disconnected",
+};
 
 function chipClass(ball: Ball): string {
   if (ball.wicket) return "chip chip--wicket";
@@ -17,7 +29,7 @@ function chipClass(ball: Ball): string {
   return "chip chip--runs";
 }
 
-export function Scoreboard({ state, balls, offline, savedAt }: ScoreboardProps) {
+export function Scoreboard({ state, balls, offline, savedAt, connection, compact = false }: ScoreboardProps) {
   const innings = state.innings;
   const score = state.score;
   const chase = chaseText(state);
@@ -48,7 +60,7 @@ export function Scoreboard({ state, balls, offline, savedAt }: ScoreboardProps) 
     innings.innings === 1 ? "1st innings" : `2nd innings · chasing ${innings.target ?? "—"}`;
 
   return (
-    <section className="scoreboard" aria-label="Live scoreboard">
+    <section className={`scoreboard${compact ? " scoreboard--compact" : ""}`} aria-label="Live scoreboard">
       <div className="scoreboard__top">
         <div>
           <p className="eyebrow">{state.name}</p>
@@ -62,6 +74,12 @@ export function Scoreboard({ state, balls, offline, savedAt }: ScoreboardProps) 
           ) : (
             <span className="badge badge--done">MATCH COMPLETE</span>
           )}
+          {connection && connection !== "live" ? (
+            <span className={`conn conn--${connection}`} role="status">
+              <span className="conn__dot" aria-hidden="true" />
+              {CONNECTION_TEXT[connection]}
+            </span>
+          ) : null}
           <span className="badge badge--ghost">Loop {state.cycle}</span>
         </div>
       </div>
@@ -76,17 +94,27 @@ export function Scoreboard({ state, balls, offline, savedAt }: ScoreboardProps) 
             <span className="scoreboard__wickets">/{score.wickets}</span>
           </p>
           <p className="scoreboard__overs">
-            <strong>{score.overs}</strong> overs{" "}
-            <span className="dot-sep" aria-hidden="true">·</span> CRR{" "}
-            <strong>{formatDecimal(score.runRate)}</strong>
+            <span className="scoreboard__pill">
+              <strong>{score.overs}</strong> ov
+            </span>
+            <span className="scoreboard__pill">
+              CRR <strong>{formatDecimal(score.runRate)}</strong>
+            </span>
           </p>
         </div>
 
         <div className="scoreboard__side">
-          <div className="stat">
-            <span className="stat__label">Target</span>
-            <span className="stat__value">{innings.target ?? "—"}</span>
-          </div>
+          {innings.target !== null ? (
+            <div className="stat stat--target">
+              <span className="stat__label">Target</span>
+              <span className="stat__value">{innings.target}</span>
+            </div>
+          ) : (
+            <div className="stat stat--target">
+              <span className="stat__label">Format</span>
+              <span className="stat__value">{state.formatOvers} overs</span>
+            </div>
+          )}
           <div className="stat">
             <span className="stat__label">Bowling</span>
             <span className="stat__value stat__value--sm">{innings.bowlingTeam}</span>

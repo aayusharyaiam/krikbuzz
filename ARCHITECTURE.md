@@ -2,7 +2,7 @@
 
 This document describes how Krikbuzz Live is put together: the runtime components, the ball-delivery hot path, consistency and reconnect guarantees, the AI grounding boundary, and the deployment/scaling constraints. For setup, API examples, and the requirement-by-requirement walkthrough, see [`README.md`](./README.md). Agent workflow and memory tooling are documented in [`AGENTS.md`](./AGENTS.md).
 
-**Status:** the full stack is implemented and verified locally (81 tests, 28/28 smoke checks, 50/50 fan-out with max 9 ms latency). No public live deployment exists yet; see [Deployment topology](#10-deployment-topology).
+**Status:** the full stack is implemented and verified locally (98 tests, 28/28 smoke checks, 50/50 fan-out with max 9 ms latency, Playwright browser E2E and live Groq + Gemini AI checks). Render free-hosting assets are ready (`render.yaml`, keep-alive workflow, [`HOSTING.md`](./HOSTING.md)); no public live deployment URL exists yet; see [Deployment topology](#10-deployment-topology).
 
 ---
 
@@ -414,8 +414,9 @@ The design is **single-writer per match** by construction. That is sufficient fo
 ### Current verified environment
 
 - **GitHub:** public repository `https://github.com/aayusharyaiam/krikbuzz`.
-- **Database:** Neon project `royal-band-29244294` provisioned (PostgreSQL 17, `aws-us-east-1`); `DATABASE_URL` is local-only.
-- **Local:** PGlite, or the built API serving `apps/web/dist` on `:4000`.
+- **Database:** PostgreSQL via `DATABASE_URL`; Neon project `royal-band-29244294` is provisioned (PostgreSQL 17, `aws-us-east-1`), and any Postgres URL (including Supabase Free) works the same way. `DATABASE_URL` is local-only.
+- **Local:** PGlite, or the built API serving `apps/web/dist` on `:4000` (`pnpm build && pnpm start`).
+- **Free single-instance host (prepared):** `render.yaml` defines a Render Free web service (`oregon`, `master`, build `corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build`, start `node apps/api/dist/index.js`, health check `/api/health`). `.github/workflows/keepalive.yml` plus `scripts/keepalive.mjs` ping `/api/health` every 10 minutes using the `APP_URL` repository variable so Render does not spin down after 15 idle minutes. `HOSTING.md` covers Blueprint and manual setup, free-tier hour/compute math (Neon Free cannot sustain a 24/7 simulator for a full month; Supabase Free is recommended for round-the-clock demos, or let the service sleep), storage retention, and troubleshooting.
 - **Vercel:** not deployed. The CLI is logged out, and the API is a long-lived Fastify + `ws` process with an in-process simulator, which does not fit Vercel serverless functions.
 
 ### Recommended production topology
@@ -469,14 +470,14 @@ Metrics to watch: p99 fan-out latency, event-loop lag, open WebSocket count, per
 
 ## 12. Observability and testing
 
-- **Unit/integration tests:** 11 shared, 49 API (in-memory PGlite), 21 web — 81 total.
+- **Unit/integration tests:** 11 shared, 66 API (in-memory PGlite, including quota-resilient failover and ball-retention tests), 21 web — 98 total.
 - **End-to-end smoke:** `scripts/smoke.mjs` exercises health, auth, roles, matches, replay, live fan-out, balls/state, predictions, leaderboard, chat/moderation, grounded Ask/refusal, and commentary.
 - **Fan-out benchmark:** `scripts/fanout-50.mjs` connects 50 concurrent WS clients and asserts one live ball reaches all of them within 1 s.
-- **Browser verification:** Playwright at desktop and mobile widths, checking layout, tabs, live updates, the signup → chat → Ask flow, and console errors.
+- **Browser verification:** Playwright audits at 390×844, 820×1180 and 1440×900 plus a full E2E at mobile width: no horizontal overflow, self-hosted fonts loaded, live WebSocket updates, signup/session, locked prediction, chat, grounded and refused Ask, leaderboard, scorecards, keyboard tabs/skip link, offline banner, accessible labels, touch-target sizes and zero console errors.
 - **Graphify:** `graphify-out/` contains the code knowledge graph and report for architecture queries; refresh with `graphify update .`.
 - **Headroom:** `memory/krikbuzz-memories.json` seeds durable project memory; see `AGENTS.md`.
 
-Current verified results: all 81 tests pass; smoke 28/28; 50/50 fans received one ball within 1000 ms (min 8 ms, avg 9 ms, max 9 ms). The Redis and live-LLM paths are implemented but not runtime-tested in this environment (no `redis-server`, no provider keys).
+Current verified results: typecheck passes; all 98 tests pass; production build succeeds; smoke 28/28 (including against the production single-origin server); 50/50 fans received one ball within 1000 ms (min 8 ms, avg 9 ms, max 9 ms); the Playwright UI audit and E2E report no failures or console errors; live Groq (`openai/gpt-oss-20b`) + Gemini (`gemini-3.5-flash-lite`) commentary, grounded Ask, moderation and failover were verified against the real APIs. Redis pub/sub (G1) remains the only implemented path not runtime-tested here (no `redis-server`).
 
 ---
 
@@ -491,6 +492,9 @@ Current verified results: all 81 tests pass; smoke 28/28; 50/50 fans received on
 | Post-commit broadcast | Fans never see uncommitted state | A crash after commit but before broadcast is recovered by reconnect replay |
 | In-process simulator | Always-live demo with no external scheduler | Not horizontally scalable without leader election |
 | Grounded templates + optional LLM | Works with no key; deterministic tests; no invented stats | LLM value is limited to classification/rephrasing |
+| Ordered LLM failover + background rationing | Free quotas survive a 24/7 simulator; Ask and moderation stay responsive | Background commentary is template-only most of the time by default |
+| 5-cycle ball retention | Keeps free Postgres storage bounded despite 43,200 balls/day | Very old deliveries cannot be replayed and are not in the feed |
+| Render Free Blueprint + 10-min keep-alive | No-card free single-instance host compatible with long-lived WebSockets/simulator | 750 instance hours/month is tight; database compute quota can still bind |
 | In-memory hub, optional Redis bus | Zero dependencies locally; scale-out path exists | Multi-instance fan-out requires Redis and sticky sessions |
 | In-process chat limiter | Simple and fast for one instance | Not a global limit across instances |
 
@@ -499,6 +503,7 @@ Current verified results: all 81 tests pass; smoke 28/28; 50/50 fans received on
 ## 14. Related documents
 
 - [`README.md`](./README.md) — setup, API reference, WebSocket protocol, environment variables, deployment status, and the challenge walkthrough answers.
+- [`HOSTING.md`](./HOSTING.md) — Render Blueprint deployment, free Postgres choice, 10-minute keep-alive, AI quota behaviour and troubleshooting.
 - [`AGENTS.md`](./AGENTS.md) — agent conventions, Graphify/Headroom workflow, commit and verification expectations.
 - [`graphify-out/GRAPH_REPORT.md`](./graphify-out/GRAPH_REPORT.md) — generated code graph summary and god nodes.
 - [`memory/krikbuzz-memories.json`](./memory/krikbuzz-memories.json) — durable Headroom project memory seed.

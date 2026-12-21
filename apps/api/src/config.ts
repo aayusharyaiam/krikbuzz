@@ -48,8 +48,22 @@ export const config = {
   webDist: process.env.WEB_DIST?.trim() || path.resolve(packageRoot, "../web/dist"),
   llm: {
     provider: process.env.LLM_PROVIDER?.trim().toLowerCase() ?? "",
+    providers: process.env.LLM_PROVIDERS?.trim().toLowerCase() ?? "",
     model: process.env.LLM_MODEL?.trim() ?? "",
-    timeoutMs: num(process.env.LLM_TIMEOUT_MS, 4500),
+    models: {
+      groq: process.env.GROQ_MODEL?.trim() ?? "",
+      gemini: process.env.GEMINI_MODEL?.trim() ?? "",
+      openrouter: process.env.OPENROUTER_MODEL?.trim() ?? "",
+      openai: process.env.OPENAI_MODEL?.trim() ?? "",
+    },
+    timeoutMs: num(process.env.LLM_TIMEOUT_MS, 12_000),
+    cooldownMs: Math.max(1000, num(process.env.LLM_COOLDOWN_MS, 60_000)),
+    /**
+     * Minimum spacing between routine background LLM calls (per-ball
+     * commentary and innings summaries). Keeps free-tier quota available for
+     * interactive Ask and chat moderation. 0 disables rationing.
+     */
+    backgroundIntervalMs: Math.max(0, num(process.env.LLM_BACKGROUND_INTERVAL_MS, 120_000)),
     groqKey: process.env.GROQ_API_KEY?.trim() ?? "",
     openrouterKey: process.env.OPENROUTER_API_KEY?.trim() ?? "",
     geminiKey: process.env.GEMINI_API_KEY?.trim() ?? "",

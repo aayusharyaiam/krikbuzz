@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 export interface TabItem {
   id: string;
@@ -21,6 +21,20 @@ interface TabsProps {
  */
 export function Tabs({ items, active, onChange, label, idPrefix }: TabsProps) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // On narrow screens the tab strip scrolls horizontally. Keep the active tab
+  // centred so it is never hidden off the edge after keyboard or tap changes.
+  useEffect(() => {
+    const list = listRef.current;
+    const index = items.findIndex((item) => item.id === active);
+    const button = index >= 0 ? refs.current[index] : null;
+    if (!list || !button || list.scrollWidth <= list.clientWidth) return;
+    const left = button.offsetLeft - (list.clientWidth - button.offsetWidth) / 2;
+    const reduce =
+      typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    list.scrollTo({ left: Math.max(0, left), behavior: reduce ? "auto" : "smooth" });
+  }, [active, items]);
 
   const focusAndSelect = (index: number) => {
     const wrapped = (index + items.length) % items.length;
@@ -56,7 +70,7 @@ export function Tabs({ items, active, onChange, label, idPrefix }: TabsProps) {
   };
 
   return (
-    <div className="tabs" role="tablist" aria-label={label}>
+    <div className="tabs" role="tablist" aria-label={label} ref={listRef}>
       {items.map((item, index) => {
         const selected = item.id === active;
         return (

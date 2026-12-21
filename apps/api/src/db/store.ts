@@ -21,6 +21,15 @@ import {
 import { parseSimState, type SimState } from "../game/sim-state.js";
 import type { Database, SqlExecutor } from "./database.js";
 
+/**
+ * How many demo cycles of ball-by-ball history to keep. The simulator writes
+ * a delivery every couple of seconds, so without a cap the balls table would
+ * grow by tens of thousands of rows a day and outgrow free-tier Postgres
+ * storage. Five cycles is roughly an hour of play — far more than reconnect
+ * replay or the live UI needs.
+ */
+const RETAIN_BALL_CYCLES = 5;
+
 /* ────────────────────────────── row types ────────────────────────────── */
 
 export interface UserRow {
@@ -476,6 +485,18 @@ export class Store {
         matchId,
       );
       await this.run("DELETE FROM innings WHERE match_id = $1 AND cycle = $2", matchId, cycle);
+
+      // Bound the busiest table on long-running and free-tier deployments.
+      // Older cycles are dropped at rollover; the retained cycles still carry
+      // the highest seq, so numbering keeps increasing.
+      const oldestKeptCycle = cycle - RETAIN_BALL_CYCLES + 1;
+      if (oldestKeptCycle > 1) {
+        await this.run(
+          "DELETE FROM balls WHERE match_id = $1 AND cycle < $2",
+          matchId,
+          oldestKeptCycle,
+        );
+      }
       await this.createInnings({
         matchId,
         cycle,

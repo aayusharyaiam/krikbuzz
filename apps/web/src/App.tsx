@@ -44,7 +44,10 @@ function Header() {
           </NavLink>
 
           <nav className="site-nav" aria-label="Main navigation">
-            <NavLink to="/match/demo" className={({ isActive }) => `nav-link${isActive ? " nav-link--active" : ""}`}>
+            <NavLink
+              to="/match/demo"
+              className={({ isActive }) => `nav-link nav-link--centre${isActive ? " nav-link--active" : ""}`}
+            >
               Match centre
             </NavLink>
             {ready && user ? (
@@ -60,11 +63,12 @@ function Header() {
               </>
             ) : ready ? (
               <>
-                <NavLink to="/login" className={({ isActive }) => `nav-link${isActive ? " nav-link--active" : ""}`}>
+                <NavLink to="/login" className={({ isActive }) => `nav-link nav-link--signin${isActive ? " nav-link--active" : ""}`}>
                   Sign in
                 </NavLink>
                 <NavLink to="/signup" className="btn btn--primary btn--sm">
-                  Join as a fan
+                  <span className="nav-cta__long">Join as a fan</span>
+                  <span className="nav-cta__short" aria-hidden="true">Join</span>
                 </NavLink>
               </>
             ) : null}

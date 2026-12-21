@@ -110,6 +110,8 @@ function validModelCommentary(text: string | null, ball: Ball): text is string {
   if (!text) return false;
   if (text.length < 8 || text.length > 240) return false;
   if (text.includes("\n")) return false;
+  // Reject outputs that were cut off by the token limit mid-sentence.
+  if (!/[.!?…]["')\]]?$/.test(text)) return false;
   return numbersAreGrounded(text, ball);
 }
 
@@ -184,6 +186,7 @@ export class CommentaryService {
         await this.llm.complete(COMMENTARY_SYSTEM, JSON.stringify(payload), {
           maxTokens: 80,
           temperature: 0.6,
+          background: true,
         }),
       );
     }

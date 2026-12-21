@@ -12,17 +12,8 @@ import { Tabs, type TabItem } from "../components/Tabs";
 import { useMatch } from "../hooks/useMatch";
 import { api, ApiError } from "../lib/api";
 import { ballAnnouncement } from "../lib/format";
-import type { ConnectionStatus } from "../lib/ws";
 
 const NOTIFY_KEY = "krikbuzz.notify.v1";
-
-const STATUS_TEXT: Record<ConnectionStatus, string> = {
-  connecting: "Connecting…",
-  live: "Live",
-  reconnecting: "Reconnecting…",
-  offline: "Offline",
-  closed: "Disconnected",
-};
 
 const ICONS = {
   live: (
@@ -270,12 +261,14 @@ export function MatchPage() {
         </div>
       ) : null}
 
-      <div className={`conn conn--${status}`} aria-hidden="true">
-        <span className="conn__dot" />
-        {STATUS_TEXT[status]}
-      </div>
-
-      <Scoreboard state={state} balls={view.balls} offline={view.offline} savedAt={view.savedAt} />
+      <Scoreboard
+        state={state}
+        balls={view.balls}
+        offline={view.offline}
+        savedAt={view.savedAt}
+        connection={status}
+        compact={activeTab !== "live"}
+      />
 
       <div className="toolbar">
         <div className="toolbar__group">

@@ -183,7 +183,10 @@ async function main() {
   let accepted = null;
   let snapshot = null;
   let lastPredictionError = "";
-  for (let attempt = 0; attempt < 10 && !accepted; attempt += 1) {
+  // A cycle ends with an 8 s reset pause, during which predictions are
+  // locked. Wait briefly between attempts so a run that lands on the pause
+  // resumes once the next cycle starts.
+  for (let attempt = 0; attempt < 20 && !accepted; attempt += 1) {
     const snapResponse = await request("GET", "/api/matches/demo/state", { token: sameFanToken });
     const snap = snapResponse.json?.state;
     if (!snap) continue;
@@ -198,10 +201,11 @@ async function main() {
       snapshot = snap;
       break;
     }
+    lastPredictionError = prediction.text;
     if (!(prediction.status === 409 && prediction.json?.code === "prediction_locked")) {
-      lastPredictionError = prediction.text;
       break;
     }
+    await new Promise((resolve) => setTimeout(resolve, 600));
   }
   check(
     "POST /predictions accepts the open over",

@@ -129,10 +129,15 @@ export class SummaryService {
         await this.llm.complete(
           SUMMARY_SYSTEM,
           `FACTS:\n${JSON.stringify(facts)}\n\nVERIFIED SUMMARY:\n${summary}`,
-          { maxTokens: 120, temperature: 0.3 },
+          { maxTokens: 220, temperature: 0.3, background: true },
         ),
       );
-      if (rephrased && rephrased.length <= 400 && numbersAreGrounded(rephrased, facts)) {
+      if (
+        rephrased &&
+        rephrased.length <= 400 &&
+        /[.!?]["')\]]?$/.test(rephrased) &&
+        numbersAreGrounded(rephrased, facts)
+      ) {
         summary = rephrased;
       }
     }

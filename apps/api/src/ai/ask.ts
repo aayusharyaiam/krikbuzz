@@ -54,6 +54,14 @@ const REFUSAL =
   "I can only answer from this match's stored data, and I don't have that detail. " +
   "Try asking about the score, top scorer, wickets, run rate, target, last over, a player's stats, or the fan leaderboard.";
 
+/** Other matches, tournaments and historical seasons are not in the store. */
+const OUT_OF_SCOPE =
+  /\b(?:19|20)\d{2}\b|\b(world cup|asia cup|ipl|bbl|psl|series|tournament|season)\b/;
+
+export function isOutOfScope(question: string): boolean {
+  return OUT_OF_SCOPE.test(question.toLowerCase());
+}
+
 interface PlayerFact {
   name: string;
   runs: number;
@@ -296,6 +304,11 @@ export function detectIntent(question: string, facts: AskFacts): AskIntent {
     return "leaderboard";
   }
 
+  // Other matches, tournaments and historical seasons are not in the store.
+  if (isOutOfScope(q)) {
+    return "unknown";
+  }
+
   // Predictions and anything outside the stored match are refused.
   if (
     /\b(will|would|predict|weather|tomorrow)\b/.test(q) &&
@@ -493,7 +506,7 @@ export class AskService {
     const facts = await buildFacts(this.store, match);
 
     let intent = detectIntent(question, facts);
-    if (intent === "unknown" && this.llm.enabled) {
+    if (intent === "unknown" && this.llm.enabled && !isOutOfScope(question)) {
       const classified = await this.classify(question);
       if (classified && classified !== "unknown") intent = classified;
     }

@@ -189,6 +189,38 @@ describe("simulator lifecycle", () => {
     await built.close();
   });
 
+  it("prunes deliveries older than the retention window at cycle rollover", async () => {
+    const built = await makeApp();
+    const { simulator, store } = built.ctx;
+
+    let match = await store.getMatch("demo");
+    for (let i = 0; i < 600 && match?.status !== "completed"; i += 1) {
+      await simulator.step(1);
+      match = await store.getMatch("demo");
+    }
+    expect(match?.status).toBe("completed");
+    await simulator.step(1); // rolls into cycle 2 and bowls its first ball
+
+    const lastSeqInCycle2 = await store.maxSeq("demo");
+    expect((await store.getMatch("demo"))?.cycle).toBe(2);
+
+    // Jump ahead to cycle 6: cycles 1 and 2 fall outside the five-cycle window.
+    for (let i = 0; i < 4; i += 1) await store.startNewCycle("demo");
+    const matchAt6 = (await store.getMatch("demo"))!;
+    expect(matchAt6.cycle).toBe(6);
+
+    const retained = await store.listBallsSince("demo", 0);
+    expect(retained.every((ball) => ball.cycle >= 2 && ball.cycle <= 2)).toBe(true);
+    expect(retained.map((ball) => ball.seq)).toEqual([lastSeqInCycle2]);
+
+    // Numbering still rises: the next delivery continues after the retained max seq.
+    const next = await simulator.step(1);
+    expect(next.balls[0]!.seq).toBe(lastSeqInCycle2 + 1);
+    expect(next.balls[0]!.cycle).toBe(6);
+
+    await built.close();
+  });
+
   it("drives the demo automatically with at least one ball every 3 seconds", async () => {
     const built = await makeApp({ simulator: true, ballIntervalMs: 500 });
     expect(built.ctx.simulator.isRunning).toBe(true);
