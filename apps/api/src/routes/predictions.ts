@@ -29,13 +29,13 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
       if (!isBucket(body.bucket)) {
         return reply.code(400).send({ error: "Bucket must be one of 0-5, 6-10 or 11+" });
       }
-      const match = store.getMatch(id);
+      const match = await store.getMatch(id);
       if (!match) return reply.code(404).send({ error: "Match not found" });
       if (match.status === "completed") {
         return reply.code(409).send({ error: "The match is complete; predictions are closed", code: "prediction_locked" });
       }
 
-      const innings = store.getInnings(id, match.cycle, match.current_innings);
+      const innings = await store.getInnings(id, match.cycle, match.current_innings);
       if (!innings || innings.status !== "live") {
         return reply.code(409).send({ error: "No live innings right now", code: "prediction_locked" });
       }
@@ -69,7 +69,7 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
       }
 
       try {
-        const prediction = store.createPrediction({
+        const prediction = await store.createPrediction({
           matchId: id,
           userId: user.id,
           cycle: match.cycle,
@@ -79,7 +79,7 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
         });
         // Let other tabs/instances know the leaderboard may change soon; this
         // is cheap and keeps live clients in sync on lock state.
-        hub.publish(id, { type: "leaderboard", matchId: id, entries: store.leaderboard(id) });
+        hub.publish(id, { type: "leaderboard", matchId: id, entries: await store.leaderboard(id) });
         return reply.code(201).send({ prediction });
       } catch (error) {
         if (error instanceof UniqueViolationError) {
@@ -99,21 +99,26 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const query = request.query as { innings?: string };
-      const match = store.getMatch(id);
+      const match = await store.getMatch(id);
       if (!match) return reply.code(404).send({ error: "Match not found" });
       const innings =
         query.innings !== undefined && Number.isFinite(Number(query.innings))
           ? Number(query.innings)
           : match.current_innings;
-      const predictions: Prediction[] = store.getUserPredictions(id, request.user!.id, match.cycle, innings);
+      const predictions: Prediction[] = await store.getUserPredictions(
+        id,
+        request.user!.id,
+        match.cycle,
+        innings,
+      );
       return { predictions, cycle: match.cycle, innings };
     },
   );
 
   app.get("/api/matches/:id/leaderboard", async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!store.getMatch(id)) return reply.code(404).send({ error: "Match not found" });
-    const entries = store.leaderboard(id, 100);
+    if (!(await store.getMatch(id))) return reply.code(404).send({ error: "Match not found" });
+    const entries = await store.leaderboard(id, 100);
     // `entries` mirrors `leaderboard` for clients that prefer either name.
     return { leaderboard: entries, entries };
   });

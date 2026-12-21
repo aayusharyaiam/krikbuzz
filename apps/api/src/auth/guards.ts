@@ -24,20 +24,24 @@ function bearerToken(request: FastifyRequest): string | null {
   return value.trim();
 }
 
-export function resolveUser(request: FastifyRequest, store: Store, secret: string): AuthUser | null {
+export async function resolveUser(
+  request: FastifyRequest,
+  store: Store,
+  secret: string,
+): Promise<AuthUser | null> {
   const token = bearerToken(request);
   if (!token) return null;
   const payload = verifyToken(token, secret);
   if (!payload) return null;
   // Re-read the user so role changes and deleted accounts take effect immediately.
-  const user = store.findUserById(payload.sub);
+  const user = await store.findUserById(payload.sub);
   if (!user) return null;
   return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
 export function createGuards(store: Store, secret: string) {
   const requireAuth = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const user = resolveUser(request, store, secret);
+    const user = await resolveUser(request, store, secret);
     if (!user) {
       await reply.code(401).send({ error: "Authentication required" });
       return;
@@ -46,7 +50,7 @@ export function createGuards(store: Store, secret: string) {
   };
 
   const requireAdmin = async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    const user = resolveUser(request, store, secret);
+    const user = await resolveUser(request, store, secret);
     if (!user) {
       await reply.code(401).send({ error: "Authentication required" });
       return;

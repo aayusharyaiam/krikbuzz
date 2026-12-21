@@ -1,7 +1,7 @@
 import type { Ball, ExtraType, MatchState, Prediction } from "@krikbuzz/shared";
 import type { CommentaryService } from "../ai/commentary.js";
 import type { SummaryService } from "../ai/summary.js";
-import type { MatchRow, Store } from "../db/store.js";
+import type { InningsRow, MatchRow, Store } from "../db/store.js";
 import { AppError } from "../errors.js";
 import type { Hub } from "../realtime/hub.js";
 
@@ -43,13 +43,14 @@ export class Engine {
     private readonly summaries: SummaryService,
   ) {}
 
-  applyDelivery(matchId: string, input: DeliveryInput): DeliveryOutcome {
-    const outcome = this.store.transaction(() => {
-      const match = this.store.getMatch(matchId);
+  async applyDelivery(matchId: string, input: DeliveryInput): Promise<DeliveryOutcome> {
+    const outcome = await this.store.transaction(async () => {
+      // Row lock serialises concurrent deliveries across API instances.
+      const match = await this.store.getMatchForUpdate(matchId);
       if (!match) throw new AppError(404, "Match not found");
       if (match.status === "completed") throw new AppError(409, "Match is completed");
 
-      const innings = this.store.getInnings(matchId, match.cycle, match.current_innings);
+      const innings = await this.store.getInnings(matchId, match.cycle, match.current_innings);
       if (!innings || innings.status !== "live") throw new AppError(409, "No live innings");
 
       const legal = input.extraType === null;
@@ -77,10 +78,10 @@ export class Engine {
         innings.innings === 2 && innings.target !== null && newRuns >= innings.target;
       const inningsCompleted = oversFinished || allOut || targetReached;
 
-      const seq = this.store.maxSeq(matchId) + 1;
+      const seq = (await this.store.maxSeq(matchId)) + 1;
       const createdAt = new Date().toISOString();
 
-      const ball = this.store.insertBall({
+      const ball = await this.store.insertBall({
         matchId,
         seq,
         cycle: match.cycle,
@@ -103,7 +104,7 @@ export class Engine {
         createdAt,
       });
 
-      this.store.updateInnings(matchId, match.cycle, innings.innings, {
+      await this.store.updateInnings(matchId, match.cycle, innings.innings, {
         runs: newRuns,
         wickets: newWickets,
         legalBalls: newLegalBalls,
@@ -112,10 +113,10 @@ export class Engine {
 
       let matchCompleted = false;
       let result: string | null = null;
-      let nextOver = overCompleted ? over + 1 : over;
+      const nextOver = overCompleted ? over + 1 : over;
 
       if (inningsCompleted && innings.innings === 1) {
-        this.store.createInnings({
+        await this.store.createInnings({
           matchId,
           cycle: match.cycle,
           innings: 2,
@@ -123,8 +124,7 @@ export class Engine {
           bowlingTeam: innings.batting_team,
           target: newRuns + 1,
         });
-        nextOver = 1;
-        this.store.updateMatchProgress(matchId, {
+        await this.store.updateMatchProgress(matchId, {
           currentInnings: 2,
           currentOver: 1,
           status: "live",
@@ -132,15 +132,15 @@ export class Engine {
         });
       } else if (inningsCompleted && innings.innings === 2) {
         matchCompleted = true;
-        result = this.computeResult(match, innings.target ?? newRuns + 1, newRuns, newWickets);
-        this.store.updateMatchProgress(matchId, {
+        result = await this.computeResult(match, innings, innings.target ?? newRuns + 1, newRuns, newWickets);
+        await this.store.updateMatchProgress(matchId, {
           currentInnings: 2,
           currentOver: over,
           status: "completed",
           result,
         });
       } else {
-        this.store.updateMatchProgress(matchId, {
+        await this.store.updateMatchProgress(matchId, {
           currentInnings: match.current_innings,
           currentOver: nextOver,
           status: "live",
@@ -152,7 +152,7 @@ export class Engine {
       // innings ends early (all out / target reached).
       const scored =
         overCompleted || inningsCompleted
-          ? this.store.scoreOver(matchId, match.cycle, innings.innings, over)
+          ? await this.store.scoreOver(matchId, match.cycle, innings.innings, over)
           : null;
 
       return {
@@ -191,12 +191,12 @@ export class Engine {
       this.hub.publish(matchId, {
         type: "leaderboard",
         matchId,
-        entries: this.store.leaderboard(matchId),
+        entries: await this.store.leaderboard(matchId),
       });
     }
 
     if (outcome.inningsEnded) {
-      this.publishState(matchId);
+      await this.publishState(matchId);
       this.summaries.generate({
         matchId,
         cycle: outcome.cycle,
@@ -210,32 +210,37 @@ export class Engine {
     return outcome;
   }
 
-  private computeResult(match: MatchRow, target: number, newRuns: number, newWickets: number): string {
-    const innings = this.store.getInnings(match.id, match.cycle, 2);
-    if (!innings) return "Match complete";
-    const firstInnings = this.store.getInnings(match.id, match.cycle, 1);
+  private async computeResult(
+    match: MatchRow,
+    secondInnings: InningsRow,
+    target: number,
+    newRuns: number,
+    newWickets: number,
+  ): Promise<string> {
+    const firstInnings = await this.store.getInnings(match.id, match.cycle, 1);
     const firstRuns = firstInnings?.runs ?? target - 1;
 
     if (newRuns >= target) {
-      return `${innings.batting_team} won by ${plural(10 - newWickets, "wicket")}`;
+      return `${secondInnings.batting_team} won by ${plural(10 - newWickets, "wicket")}`;
     }
     if (newRuns === firstRuns) {
       return "Match tied";
     }
-    return `${innings.bowling_team} won by ${plural(firstRuns - newRuns, "run")}`;
+    return `${secondInnings.bowling_team} won by ${plural(firstRuns - newRuns, "run")}`;
   }
 
   /** Publish a fresh snapshot (used after innings/match transitions). */
-  publishState(matchId: string): MatchState | null {
-    const state = this.store.getMatchState(matchId);
+  async publishState(matchId: string): Promise<MatchState | null> {
+    const state = await this.store.getMatchState(matchId);
     if (state) this.hub.publish(matchId, { type: "match_state", matchId, state });
     return state;
   }
 
   /** Loop the demo: keep seq increasing, start a new cycle. */
-  resetCycle(matchId: string): MatchState {
-    const match = this.store.startNewCycle(matchId);
-    const state = this.store.getMatchState(matchId)!;
+  async resetCycle(matchId: string): Promise<MatchState> {
+    const match = await this.store.startNewCycle(matchId);
+    const state = await this.store.getMatchState(matchId);
+    if (!state) throw new AppError(404, "Match not found");
     this.hub.publish(matchId, { type: "match_reset", matchId, cycle: match.cycle, state });
     return state;
   }

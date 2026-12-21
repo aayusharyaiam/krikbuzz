@@ -30,6 +30,9 @@ import { registerPredictionRoutes } from "./routes/predictions.js";
 import { registerSimulateRoutes } from "./routes/simulate.js";
 
 export interface BuildAppOptions {
+  /** Hosted Postgres URL (Neon). Takes precedence over the embedded PGlite path. */
+  databaseUrl?: string;
+  /** PGlite data directory (or ":memory:" for an ephemeral database). */
   dbPath?: string;
   /** Start the background demo simulator (default: config.simulator). */
   simulator?: boolean;
@@ -68,9 +71,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     ballIntervalMs: options.ballIntervalMs ?? config.ballIntervalMs,
   };
 
-  const store = new Store(openDatabase(options.dbPath ?? cfg.dbPath));
-  seedAdmin(store, cfg);
-  store.ensureMatch({
+  const db = await openDatabase({
+    databaseUrl: options.databaseUrl ?? cfg.databaseUrl,
+    dataDir: options.dbPath ?? cfg.pglitePath,
+  });
+  const store = new Store(db);
+  await seedAdmin(store, cfg);
+  await store.ensureMatch({
     id: DEMO_MATCH.id,
     name: DEMO_MATCH.name,
     teamA: DEMO_MATCH.teamA,
@@ -186,12 +193,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   }
 
   app.addHook("onClose", async () => {
-    simulator.stop();
+    await simulator.stop();
     commentary.stop();
     summaries.stop();
     await ws.close();
     await bus.close();
-    store.close();
+    await store.close();
   });
 
   return {

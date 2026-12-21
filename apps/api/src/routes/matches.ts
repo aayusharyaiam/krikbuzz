@@ -19,8 +19,8 @@ export function registerMatchRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.get("/api/matches", async () => {
     const matches: MatchState[] = [];
-    for (const match of store.listMatches()) {
-      const state = store.getMatchState(match.id);
+    for (const match of await store.listMatches()) {
+      const state = await store.getMatchState(match.id);
       if (state) matches.push(state);
     }
     return { matches };
@@ -28,7 +28,7 @@ export function registerMatchRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.get("/api/matches/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
-    const state = store.getMatchState(id);
+    const state = await store.getMatchState(id);
     if (!state) return reply.code(404).send({ error: "Match not found" });
     return { match: state };
   });
@@ -37,50 +37,60 @@ export function registerMatchRoutes(app: FastifyInstance, ctx: AppContext): void
   app.get("/api/matches/:id/balls", async (request, reply) => {
     const { id } = request.params as { id: string };
     const query = request.query as { since?: string; limit?: string };
-    const match = store.getMatch(id);
+    const match = await store.getMatch(id);
     if (!match) return reply.code(404).send({ error: "Match not found" });
 
     const since = Math.max(0, parseIntParam(query.since, 0));
     const limit =
       query.limit !== undefined ? clamp(parseIntParam(query.limit, 500), 1, 5000) : undefined;
-    const balls = store.listBallsSince(id, since, limit);
-    return { balls, latestSeq: store.maxSeq(id) };
+    const [balls, latestSeq] = await Promise.all([
+      store.listBallsSince(id, since, limit),
+      store.maxSeq(id),
+    ]);
+    return { balls, latestSeq };
   });
 
   /** Snapshot for the web client: scorecard, recent feed, chat, leaderboard. */
   app.get("/api/matches/:id/state", async (request, reply) => {
     const { id } = request.params as { id: string };
     const query = request.query as { ballLimit?: string };
-    const match = store.getMatch(id);
+    const match = await store.getMatch(id);
     if (!match) return reply.code(404).send({ error: "Match not found" });
 
-    const state = store.getMatchState(id)!;
+    const state = await store.getMatchState(id);
+    if (!state) return reply.code(404).send({ error: "Match not found" });
     const ballLimit = clamp(parseIntParam(query.ballLimit, 40), 1, 200);
-    const recentBalls = store
-      .listRecentBalls(id, ballLimit)
-      .filter((ball) => ball.cycle === match.cycle);
-
-    const user = resolveUser(request, store, config.jwtSecret);
+    const user = await resolveUser(request, store, config.jwtSecret);
     const innings = match.current_innings;
+    const myPredictions = user
+      ? await store.getUserPredictions(id, user.id, match.cycle, innings)
+      : [];
+
+    const [recentRaw, leaderboard, chat, summaries, batting, bowling] = await Promise.all([
+      store.listRecentBalls(id, ballLimit),
+      store.leaderboard(id, 50),
+      store.listChat(id, 60),
+      store.listSummaries(id, match.cycle),
+      store.getBattingCard(id, match.cycle, innings),
+      store.getBowlingCard(id, match.cycle, innings),
+    ]);
+    const recentBalls = recentRaw.filter((ball) => ball.cycle === match.cycle);
 
     return {
       state,
       recentBalls,
-      leaderboard: store.leaderboard(id, 50),
-      chat: store.listChat(id, 60),
-      summaries: store.listSummaries(id, match.cycle),
-      myPredictions: user ? store.getUserPredictions(id, user.id, match.cycle, innings) : [],
-      scorecard: {
-        batting: store.getBattingCard(id, match.cycle, innings),
-        bowling: store.getBowlingCard(id, match.cycle, innings),
-      },
+      leaderboard,
+      chat,
+      summaries,
+      myPredictions,
+      scorecard: { batting, bowling },
       serverTime: new Date().toISOString(),
     };
   });
 
   app.get("/api/matches/:id/summaries", async (request, reply) => {
     const { id } = request.params as { id: string };
-    if (!store.getMatch(id)) return reply.code(404).send({ error: "Match not found" });
-    return { summaries: store.listSummaries(id) };
+    if (!(await store.getMatch(id))) return reply.code(404).send({ error: "Match not found" });
+    return { summaries: await store.listSummaries(id) };
   });
 }

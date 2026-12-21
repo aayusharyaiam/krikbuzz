@@ -12,10 +12,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@fastify/cors": "11.4.3",
     "@fastify/static": "11.0.0",
     "@krikbuzz/shared": "workspace:*",
     "fastify": "5.12.10",
+    "pg": "^8.23.1",
     "ws": "8.23.4"
   },
   "optionalDependencies": {
@@ -23,6 +25,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "@types/pg": "^8.23.1",
     "@types/ws": "8.18.2",
     "tsup": "9.0.0",
     "tsx": "4.23.16",

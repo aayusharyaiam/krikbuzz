@@ -129,12 +129,32 @@ function dismissalLabel(type: string | null): string {
   }
 }
 
-function buildFacts(store: Store, match: MatchRow): AskFacts {
-  const innings = store.getInnings(match.id, match.cycle, match.current_innings);
-  const firstInnings = store.getInnings(match.id, match.cycle, 1);
-  const batting = store.getBattingCard(match.id, match.cycle);
-  const bowling = store.getBowlingCard(match.id, match.cycle);
-  const inningsBowling = store.getBowlingCard(match.id, match.cycle, match.current_innings);
+async function buildFacts(store: Store, match: MatchRow): Promise<AskFacts> {
+  const [
+    innings,
+    firstInnings,
+    batting,
+    bowling,
+    inningsBowling,
+    inningsBatting,
+    overScores,
+    lastWicketBall,
+    state,
+    leaders,
+    summaries,
+  ] = await Promise.all([
+    store.getInnings(match.id, match.cycle, match.current_innings),
+    store.getInnings(match.id, match.cycle, 1),
+    store.getBattingCard(match.id, match.cycle),
+    store.getBowlingCard(match.id, match.cycle),
+    store.getBowlingCard(match.id, match.cycle, match.current_innings),
+    store.getBattingCard(match.id, match.cycle, match.current_innings),
+    store.getOverScores(match.id, match.cycle, match.current_innings),
+    store.getLastWicket(match.id, match.cycle, match.current_innings),
+    store.getMatchState(match.id),
+    store.leaderboard(match.id, 1),
+    store.listSummaries(match.id, match.cycle),
+  ]);
   const matchBatting = batting;
 
   const players = new Map<string, PlayerFact>();
@@ -172,34 +192,23 @@ function buildFacts(store: Store, match: MatchRow): AskFacts {
   const bestBowlerRow = inningsBowling[0];
   const bestBowler = bestBowlerRow ? (players.get(bestBowlerRow.name) ?? null) : null;
 
-  const overScores = innings ? store.getOverScores(match.id, match.cycle, match.current_innings) : [];
-  const completedOvers = overScores.filter((row) =>
-    innings?.status === "completed" ? true : row.over < match.current_over,
-  );
+  const completedOvers = innings
+    ? overScores.filter((row) => (innings.status === "completed" ? true : row.over < match.current_over))
+    : [];
   const lastOver = completedOvers.at(-1) ?? null;
 
-  const lastWicketBall = innings ? store.getLastWicket(match.id, match.cycle, match.current_innings) : undefined;
-
-  const fours = innings
-    ? store
-        .getBattingCard(match.id, match.cycle, match.current_innings)
-        .reduce((sum, row) => sum + row.fours, 0)
-    : 0;
-  const sixes = innings
-    ? store
-        .getBattingCard(match.id, match.cycle, match.current_innings)
-        .reduce((sum, row) => sum + row.sixes, 0)
-    : 0;
+  const fours = innings ? inningsBatting.reduce((sum, row) => sum + row.fours, 0) : 0;
+  const sixes = innings ? inningsBatting.reduce((sum, row) => sum + row.sixes, 0) : 0;
 
   const battingByName = new Map(matchBatting.map((row) => [row.name, row]));
-  const strikerName = store.getMatchState(match.id)?.batting.striker ?? null;
+  const strikerName = state?.batting.striker ?? null;
   const strikerRow = strikerName ? battingByName.get(strikerName) : undefined;
   const striker = strikerName
     ? { name: strikerName, runs: strikerRow?.runs ?? 0, balls: strikerRow?.balls ?? 0 }
     : null;
 
-  const leaderRow = store.leaderboard(match.id, 1)[0] ?? null;
-  const latestSummary = store.listSummaries(match.id, match.cycle).at(-1) ?? null;
+  const leaderRow = leaders[0] ?? null;
+  const latestSummary = summaries.at(-1) ?? null;
 
   const legalBalls = innings?.legal_balls ?? 0;
   const totalBalls = match.format_overs * 6;
@@ -479,9 +488,9 @@ export class AskService {
   ) {}
 
   async ask(matchId: string, question: string): Promise<AskResponse> {
-    const match = this.store.getMatch(matchId);
+    const match = await this.store.getMatch(matchId);
     if (!match) throw new AppError(404, "Match not found");
-    const facts = buildFacts(this.store, match);
+    const facts = await buildFacts(this.store, match);
 
     let intent = detectIntent(question, facts);
     if (intent === "unknown" && this.llm.enabled) {

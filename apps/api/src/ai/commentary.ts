@@ -140,12 +140,12 @@ export class CommentaryService {
     if (this.stopped) return;
     // No model configured: still asynchronous, so HTTP/WS never waits on text.
     if (!this.llm.enabled) {
-      setImmediate(() => this.finalize(ball, templateCommentary(ball), "fallback"));
+      setImmediate(() => void this.finalize(ball, templateCommentary(ball), "fallback"));
       return;
     }
     if (this.queue.length >= 40) {
       // Model is behind: keep the feed moving with a template line.
-      setImmediate(() => this.finalize(ball, templateCommentary(ball), "fallback"));
+      setImmediate(() => void this.finalize(ball, templateCommentary(ball), "fallback"));
       return;
     }
     this.queue.push(ball);
@@ -188,16 +188,17 @@ export class CommentaryService {
       );
     }
     if (!validModelCommentary(text, ball)) {
-      this.finalize(ball, templateCommentary(ball), "fallback");
+      await this.finalize(ball, templateCommentary(ball), "fallback");
       return;
     }
-    this.finalize(ball, text, "ready");
+    await this.finalize(ball, text, "ready");
   }
 
-  private finalize(ball: Ball, text: string, status: "ready" | "fallback"): void {
+  private async finalize(ball: Ball, text: string, status: "ready" | "fallback"): Promise<void> {
     if (this.stopped) return;
     try {
-      this.store.setBallCommentary(ball.matchId, ball.seq, text, status);
+      await this.store.setBallCommentary(ball.matchId, ball.seq, text, status);
+      if (this.stopped) return;
       this.hub.publish(ball.matchId, {
         type: "commentary",
         matchId: ball.matchId,
@@ -205,7 +206,7 @@ export class CommentaryService {
         text,
       });
     } catch (error) {
-      console.error("[commentary] failed to store commentary", error);
+      if (!this.stopped) console.error("[commentary] failed to store commentary", error);
     }
   }
 }

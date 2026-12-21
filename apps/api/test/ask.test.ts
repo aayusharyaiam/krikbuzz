@@ -55,20 +55,26 @@ describe("Ask the match — grounded answers and refusals", () => {
   // Over 2: Rohit Sharma 1,0,wicket; Suryakumar Yadav 4,2,0 = 7 runs
   // Over 3: six dots = 0 runs
   it("builds the known match state", async () => {
-    for (const runs of [4, 4, 6, 1, 0, 2]) deliver(runs, { batter: "Virat Kohli", bowler: "Mitchell Starc" });
-    expect(built.ctx.store.getMatchState("demo")!.score).toMatchObject({ runs: 17, wickets: 0, overs: "1.0" });
+    for (const runs of [4, 4, 6, 1, 0, 2]) {
+      await deliver(runs, { batter: "Virat Kohli", bowler: "Mitchell Starc" });
+    }
+    expect((await built.ctx.store.getMatchState("demo"))!.score).toMatchObject({
+      runs: 17,
+      wickets: 0,
+      overs: "1.0",
+    });
 
-    deliver(1, { batter: "Rohit Sharma", bowler: "Mitchell Starc" });
-    deliver(0, { batter: "Rohit Sharma", bowler: "Mitchell Starc" });
-    deliver(0, {
+    await deliver(1, { batter: "Rohit Sharma", bowler: "Mitchell Starc" });
+    await deliver(0, { batter: "Rohit Sharma", bowler: "Mitchell Starc" });
+    await deliver(0, {
       batter: "Rohit Sharma",
       bowler: "Mitchell Starc",
       wicket: true,
       wicketType: "bowled",
     });
-    deliver(4, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
-    deliver(2, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
-    deliver(0, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
+    await deliver(4, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
+    await deliver(2, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
+    await deliver(0, { batter: "Suryakumar Yadav", bowler: "Mitchell Starc" });
 
     const fan = await signup(built.app, "Predictor", "predictor-ask@test.local");
     const prediction = await post(
@@ -78,9 +84,11 @@ describe("Ask the match — grounded answers and refusals", () => {
       fan.token,
     );
     expect(prediction.statusCode).toBe(201);
-    for (let i = 0; i < 6; i += 1) deliver(0, { batter: "Suryakumar Yadav", bowler: "Adam Zampa" });
+    for (let i = 0; i < 6; i += 1) {
+      await deliver(0, { batter: "Suryakumar Yadav", bowler: "Adam Zampa" });
+    }
 
-    const state = built.ctx.store.getMatchState("demo")!;
+    const state = (await built.ctx.store.getMatchState("demo"))!;
     expect(state.score).toMatchObject({ runs: 24, wickets: 1, overs: "3.0", runRate: 8 });
   });
 

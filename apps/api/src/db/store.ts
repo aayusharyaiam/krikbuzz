@@ -1,5 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import {
   bucketForRuns,
   formatOvers,
@@ -19,6 +19,7 @@ import {
   type Score,
 } from "@krikbuzz/shared";
 import { parseSimState, type SimState } from "../game/sim-state.js";
+import type { Database, SqlExecutor } from "./database.js";
 
 /* ────────────────────────────── row types ────────────────────────────── */
 
@@ -240,8 +241,10 @@ function mapSummary(row: SummaryRow): InningsSummary {
 }
 
 function isUniqueViolation(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code;
+  if (code === "23505") return true;
   const message = error instanceof Error ? error.message : String(error);
-  return /UNIQUE constraint failed/i.test(message);
+  return /duplicate key value violates unique constraint|UNIQUE constraint failed/i.test(message);
 }
 
 export class UniqueViolationError extends Error {
@@ -254,66 +257,58 @@ export class UniqueViolationError extends Error {
 /* ────────────────────────────── store ────────────────────────────── */
 
 export class Store {
-  private txDepth = 0;
+  /**
+   * Routes every query to the active transaction client when inside
+   * `transaction()`, so nested store calls are atomic without threading a
+   * client through every method signature.
+   */
+  private readonly txContext = new AsyncLocalStorage<SqlExecutor>();
 
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: Database) {}
 
-  close(): void {
+  get dialect(): Database["dialect"] {
+    return this.db.dialect;
+  }
+
+  async close(): Promise<void> {
     try {
-      this.db.close();
+      await this.db.close();
     } catch {
       // already closed
     }
   }
 
-  /** Synchronous transaction; nested calls join the outer transaction. */
-  transaction<T>(fn: () => T): T {
-    if (this.txDepth > 0) {
-      this.txDepth += 1;
-      try {
-        return fn();
-      } finally {
-        this.txDepth -= 1;
-      }
-    }
-    this.db.exec("BEGIN IMMEDIATE");
-    this.txDepth = 1;
-    try {
-      const result = fn();
-      this.db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // ignore rollback failure
-      }
-      throw error;
-    } finally {
-      this.txDepth = 0;
-    }
+  /** Async transaction; nested calls join the outer transaction. */
+  transaction<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.txContext.getStore()) return fn();
+    return this.db.transaction((tx) => this.txContext.run(tx, fn));
   }
 
-  private all<T>(sql: string, ...params: (string | number | null)[]): T[] {
-    return this.db.prepare(sql).all(...params) as unknown as T[];
+  private executor(): SqlExecutor {
+    return this.txContext.getStore() ?? this.db;
   }
 
-  private get<T>(sql: string, ...params: (string | number | null)[]): T | undefined {
-    return this.db.prepare(sql).get(...params) as unknown as T | undefined;
+  private all<T>(sql: string, ...params: unknown[]): Promise<T[]> {
+    return this.executor().query<T>(sql, params);
   }
 
-  private run(sql: string, ...params: (string | number | null)[]): void {
-    this.db.prepare(sql).run(...params);
+  private async get<T>(sql: string, ...params: unknown[]): Promise<T | undefined> {
+    const rows = await this.all<T>(sql, ...params);
+    return rows[0];
+  }
+
+  private async run(sql: string, ...params: unknown[]): Promise<void> {
+    await this.executor().query(sql, params);
   }
 
   /* ── users ── */
 
-  createUser(input: { email: string; passwordHash: string; name: string; role: Role }): PublicUser {
+  async createUser(input: { email: string; passwordHash: string; name: string; role: Role }): Promise<PublicUser> {
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     try {
-      this.run(
-        "INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      await this.run(
+        "INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
         id,
         input.email,
         input.passwordHash,
@@ -328,84 +323,95 @@ export class Store {
     return { id, email: input.email, name: input.name, role: input.role, createdAt };
   }
 
-  findUserByEmail(email: string): UserRow | undefined {
-    return this.get<UserRow>("SELECT * FROM users WHERE email = ?", email.toLowerCase());
+  findUserByEmail(email: string): Promise<UserRow | undefined> {
+    return this.get<UserRow>("SELECT * FROM users WHERE email = $1", email.toLowerCase());
   }
 
-  findUserById(id: string): UserRow | undefined {
-    return this.get<UserRow>("SELECT * FROM users WHERE id = ?", id);
+  findUserById(id: string): Promise<UserRow | undefined> {
+    return this.get<UserRow>("SELECT * FROM users WHERE id = $1", id);
   }
 
   /* ── matches ── */
 
-  ensureMatch(input: {
+  async ensureMatch(input: {
     id: string;
     name: string;
     teamA: string;
     teamB: string;
     venue: string;
     formatOvers: number;
-  }): void {
+  }): Promise<void> {
     const now = new Date().toISOString();
-    this.transaction(() => {
-      const existing = this.getMatch(input.id);
-      if (!existing) {
-        this.run(
-          `INSERT INTO matches (id, name, team_a, team_b, venue, format_overs, status, current_innings, current_over, cycle, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'live', 1, 1, 1, ?, ?)`,
-          input.id,
-          input.name,
-          input.teamA,
-          input.teamB,
-          input.venue,
-          input.formatOvers,
-          now,
-          now,
-        );
-      }
-      const match = this.getMatch(input.id)!;
-      const innings = this.getInnings(input.id, match.cycle, match.current_innings);
+    await this.transaction(async () => {
+      await this.run(
+        `INSERT INTO matches (id, name, team_a, team_b, venue, format_overs, status, current_innings, current_over, cycle, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'live', 1, 1, 1, $7, $8)
+         ON CONFLICT (id) DO NOTHING`,
+        input.id,
+        input.name,
+        input.teamA,
+        input.teamB,
+        input.venue,
+        input.formatOvers,
+        now,
+        now,
+      );
+      const match = (await this.getMatch(input.id))!;
+      const innings = await this.getInnings(input.id, match.cycle, match.current_innings);
       if (!innings) {
-        this.createInnings({
+        await this.createInnings({
           matchId: input.id,
           cycle: match.cycle,
           innings: 1,
-          battingTeam: input.teamA,
-          bowlingTeam: input.teamB,
+          battingTeam: match.team_a,
+          bowlingTeam: match.team_b,
           target: null,
         });
       }
     });
   }
 
-  getMatch(id: string): MatchRow | undefined {
-    return this.get<MatchRow>("SELECT * FROM matches WHERE id = ?", id);
+  getMatch(id: string): Promise<MatchRow | undefined> {
+    return this.get<MatchRow>("SELECT * FROM matches WHERE id = $1", id);
   }
 
-  listMatches(): MatchRow[] {
+  /** Same as getMatch but takes a row lock; call inside a transaction. */
+  getMatchForUpdate(id: string): Promise<MatchRow | undefined> {
+    return this.get<MatchRow>("SELECT * FROM matches WHERE id = $1 FOR UPDATE", id);
+  }
+
+  listMatches(): Promise<MatchRow[]> {
     return this.all<MatchRow>("SELECT * FROM matches ORDER BY created_at ASC");
   }
 
-  getInnings(matchId: string, cycle: number, innings: number): InningsRow | undefined {
+  getInnings(matchId: string, cycle: number, innings: number): Promise<InningsRow | undefined> {
     return this.get<InningsRow>(
-      "SELECT * FROM innings WHERE match_id = ? AND cycle = ? AND innings = ?",
+      "SELECT * FROM innings WHERE match_id = $1 AND cycle = $2 AND innings = $3",
       matchId,
       cycle,
       innings,
     );
   }
 
-  createInnings(input: {
+  async createInnings(input: {
     matchId: string;
     cycle: number;
     innings: number;
     battingTeam: string;
     bowlingTeam: string;
     target: number | null;
-  }): void {
-    this.run(
-      `INSERT OR REPLACE INTO innings (match_id, cycle, innings, batting_team, bowling_team, runs, wickets, legal_balls, target, status)
-       VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, 'live')`,
+  }): Promise<void> {
+    await this.run(
+      `INSERT INTO innings (match_id, cycle, innings, batting_team, bowling_team, runs, wickets, legal_balls, target, status)
+       VALUES ($1, $2, $3, $4, $5, 0, 0, 0, $6, 'live')
+       ON CONFLICT (match_id, cycle, innings) DO UPDATE SET
+         batting_team = EXCLUDED.batting_team,
+         bowling_team = EXCLUDED.bowling_team,
+         runs = 0,
+         wickets = 0,
+         legal_balls = 0,
+         target = EXCLUDED.target,
+         status = 'live'`,
       input.matchId,
       input.cycle,
       input.innings,
@@ -415,14 +421,14 @@ export class Store {
     );
   }
 
-  updateInnings(
+  async updateInnings(
     matchId: string,
     cycle: number,
     innings: number,
     patch: { runs: number; wickets: number; legalBalls: number; status: "live" | "completed" },
-  ): void {
-    this.run(
-      "UPDATE innings SET runs = ?, wickets = ?, legal_balls = ?, status = ? WHERE match_id = ? AND cycle = ? AND innings = ?",
+  ): Promise<void> {
+    await this.run(
+      "UPDATE innings SET runs = $1, wickets = $2, legal_balls = $3, status = $4 WHERE match_id = $5 AND cycle = $6 AND innings = $7",
       patch.runs,
       patch.wickets,
       patch.legalBalls,
@@ -433,12 +439,12 @@ export class Store {
     );
   }
 
-  updateMatchProgress(
+  async updateMatchProgress(
     matchId: string,
     patch: { currentInnings: number; currentOver: number; status: "live" | "completed"; result: string | null },
-  ): void {
-    this.run(
-      "UPDATE matches SET current_innings = ?, current_over = ?, status = ?, result = ?, updated_at = ? WHERE id = ?",
+  ): Promise<void> {
+    await this.run(
+      "UPDATE matches SET current_innings = $1, current_over = $2, status = $3, result = $4, updated_at = $5 WHERE id = $6",
       patch.currentInnings,
       patch.currentOver,
       patch.status,
@@ -448,9 +454,9 @@ export class Store {
     );
   }
 
-  setSimState(matchId: string, state: SimState | null): void {
-    this.run(
-      "UPDATE matches SET sim_state = ?, updated_at = ? WHERE id = ?",
+  async setSimState(matchId: string, state: SimState | null): Promise<void> {
+    await this.run(
+      "UPDATE matches SET sim_state = $1, updated_at = $2 WHERE id = $3",
       state ? JSON.stringify(state) : null,
       new Date().toISOString(),
       matchId,
@@ -458,19 +464,19 @@ export class Store {
   }
 
   /** Start a fresh demo cycle; sequence numbers keep increasing. */
-  startNewCycle(matchId: string): MatchRow {
-    return this.transaction(() => {
-      const match = this.getMatch(matchId);
+  startNewCycle(matchId: string): Promise<MatchRow> {
+    return this.transaction(async () => {
+      const match = await this.getMatchForUpdate(matchId);
       if (!match) throw new Error("Match not found");
       const cycle = match.cycle + 1;
-      this.run(
-        `UPDATE matches SET cycle = ?, current_innings = 1, current_over = 1, status = 'live', result = NULL, sim_state = NULL, updated_at = ? WHERE id = ?`,
+      await this.run(
+        `UPDATE matches SET cycle = $1, current_innings = 1, current_over = 1, status = 'live', result = NULL, sim_state = NULL, updated_at = $2 WHERE id = $3`,
         cycle,
         new Date().toISOString(),
         matchId,
       );
-      this.run("DELETE FROM innings WHERE match_id = ? AND cycle = ?", matchId, cycle);
-      this.createInnings({
+      await this.run("DELETE FROM innings WHERE match_id = $1 AND cycle = $2", matchId, cycle);
+      await this.createInnings({
         matchId,
         cycle,
         innings: 1,
@@ -478,14 +484,17 @@ export class Store {
         bowlingTeam: match.team_b,
         target: null,
       });
-      return this.getMatch(matchId)!;
+      return (await this.getMatch(matchId))!;
     });
   }
 
-  getMatchState(id: string): MatchState | null {
-    const match = this.getMatch(id);
+  async getMatchState(id: string): Promise<MatchState | null> {
+    const match = await this.getMatch(id);
     if (!match) return null;
-    const innings = this.getInnings(id, match.cycle, match.current_innings);
+    const [innings, lastSeq] = await Promise.all([
+      this.getInnings(id, match.cycle, match.current_innings),
+      this.maxSeq(id),
+    ]);
     const sim = parseSimState(match.sim_state);
     const score: Score = innings
       ? {
@@ -510,7 +519,7 @@ export class Store {
       result: match.result,
       innings: innings ? mapInnings(innings) : null,
       score,
-      lastSeq: this.maxSeq(id),
+      lastSeq,
       batting: {
         striker: sim?.striker ?? null,
         nonStriker: sim?.nonStriker ?? null,
@@ -521,15 +530,15 @@ export class Store {
 
   /* ── balls ── */
 
-  maxSeq(matchId: string): number {
-    const row = this.get<{ max_seq: number | null }>(
-      "SELECT MAX(seq) AS max_seq FROM balls WHERE match_id = ?",
+  async maxSeq(matchId: string): Promise<number> {
+    const row = await this.get<{ max_seq: number }>(
+      "SELECT COALESCE(MAX(seq), 0)::int AS max_seq FROM balls WHERE match_id = $1",
       matchId,
     );
-    return row?.max_seq ?? 0;
+    return Number(row?.max_seq ?? 0);
   }
 
-  insertBall(input: {
+  async insertBall(input: {
     matchId: string;
     seq: number;
     cycle: number;
@@ -550,10 +559,11 @@ export class Store {
     scoreWickets: number;
     scoreLegalBalls: number;
     createdAt: string;
-  }): Ball {
-    this.run(
+  }): Promise<Ball> {
+    const row = await this.get<BallRow>(
       `INSERT INTO balls (match_id, seq, cycle, innings, over_number, ball_in_over, legal, batter, bowler, runs_batter, extras, extra_type, total_runs, wicket, wicket_type, dismissed, score_runs, score_wickets, score_legal_balls, commentary, commentary_status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'pending', ?)`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NULL, 'pending', $20)
+       RETURNING *`,
       input.matchId,
       input.seq,
       input.cycle,
@@ -575,40 +585,48 @@ export class Store {
       input.scoreLegalBalls,
       input.createdAt,
     );
-    const row = this.get<BallRow>("SELECT * FROM balls WHERE match_id = ? AND seq = ?", input.matchId, input.seq)!;
-    return mapBall(row);
+    return mapBall(row!);
   }
 
-  getBall(matchId: string, seq: number): Ball | undefined {
-    const row = this.get<BallRow>("SELECT * FROM balls WHERE match_id = ? AND seq = ?", matchId, seq);
+  async getBall(matchId: string, seq: number): Promise<Ball | undefined> {
+    const row = await this.get<BallRow>("SELECT * FROM balls WHERE match_id = $1 AND seq = $2", matchId, seq);
     return row ? mapBall(row) : undefined;
   }
 
-  listBallsSince(matchId: string, since: number, limit?: number): Ball[] {
+  async listBallsSince(matchId: string, since: number, limit?: number): Promise<Ball[]> {
     const rows =
       limit !== undefined
-        ? this.all<BallRow>(
-            "SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?",
+        ? await this.all<BallRow>(
+            "SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT $3",
             matchId,
             since,
             limit,
           )
-        : this.all<BallRow>("SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC", matchId, since);
+        : await this.all<BallRow>(
+            "SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC",
+            matchId,
+            since,
+          );
     return rows.map(mapBall);
   }
 
-  listRecentBalls(matchId: string, limit: number): Ball[] {
-    const rows = this.all<BallRow>(
-      "SELECT * FROM balls WHERE match_id = ? ORDER BY seq DESC LIMIT ?",
+  async listRecentBalls(matchId: string, limit: number): Promise<Ball[]> {
+    const rows = await this.all<BallRow>(
+      "SELECT * FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT $2",
       matchId,
       limit,
     );
     return rows.reverse().map(mapBall);
   }
 
-  setBallCommentary(matchId: string, seq: number, text: string, status: "ready" | "fallback" = "ready"): void {
-    this.run(
-      "UPDATE balls SET commentary = ?, commentary_status = ? WHERE match_id = ? AND seq = ?",
+  async setBallCommentary(
+    matchId: string,
+    seq: number,
+    text: string,
+    status: "ready" | "fallback" = "ready",
+  ): Promise<void> {
+    await this.run(
+      "UPDATE balls SET commentary = $1, commentary_status = $2 WHERE match_id = $3 AND seq = $4",
       text,
       status,
       matchId,
@@ -616,79 +634,98 @@ export class Store {
     );
   }
 
-  getOverRuns(matchId: string, cycle: number, innings: number, over: number): number {
-    const row = this.get<{ runs: number | null }>(
-      "SELECT SUM(total_runs) AS runs FROM balls WHERE match_id = ? AND cycle = ? AND innings = ? AND over_number = ?",
+  async getOverRuns(matchId: string, cycle: number, innings: number, over: number): Promise<number> {
+    const row = await this.get<{ runs: number }>(
+      "SELECT COALESCE(SUM(total_runs), 0)::int AS runs FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3 AND over_number = $4",
       matchId,
       cycle,
       innings,
       over,
     );
-    return row?.runs ?? 0;
+    return Number(row?.runs ?? 0);
   }
 
-  getBattingCard(matchId: string, cycle: number, innings?: number): BattingStat[] {
-    const where = innings === undefined ? "" : " AND innings = ?";
-    const params: (string | number)[] = innings === undefined ? [matchId, cycle] : [matchId, cycle, innings];
-    return this.all<BattingStat>(
-      `SELECT batter AS name,
-              SUM(runs_batter) AS runs,
-              SUM(CASE WHEN extra_type IS NULL OR extra_type = 'noball' THEN 1 ELSE 0 END) AS balls,
-              SUM(CASE WHEN runs_batter = 4 AND extra_type IS NULL THEN 1 ELSE 0 END) AS fours,
-              SUM(CASE WHEN runs_batter = 6 AND extra_type IS NULL THEN 1 ELSE 0 END) AS sixes
+  async getBattingCard(matchId: string, cycle: number, innings?: number): Promise<BattingStat[]> {
+    const sql = `SELECT batter AS name,
+              SUM(runs_batter)::int AS runs,
+              SUM(CASE WHEN extra_type IS NULL OR extra_type = 'noball' THEN 1 ELSE 0 END)::int AS balls,
+              SUM(CASE WHEN runs_batter = 4 AND extra_type IS NULL THEN 1 ELSE 0 END)::int AS fours,
+              SUM(CASE WHEN runs_batter = 6 AND extra_type IS NULL THEN 1 ELSE 0 END)::int AS sixes
        FROM balls
-       WHERE match_id = ? AND cycle = ?${where}
+       WHERE match_id = $1 AND cycle = $2${innings === undefined ? "" : " AND innings = $3"}
        GROUP BY batter
-       ORDER BY runs DESC, balls ASC`,
-      ...params,
-    );
+       ORDER BY runs DESC, balls ASC`;
+    const rows =
+      innings === undefined
+        ? await this.all<BattingStat>(sql, matchId, cycle)
+        : await this.all<BattingStat>(sql, matchId, cycle, innings);
+    return rows.map((row) => ({
+      name: row.name,
+      runs: Number(row.runs),
+      balls: Number(row.balls),
+      fours: Number(row.fours),
+      sixes: Number(row.sixes),
+    }));
   }
 
-  getBowlingCard(matchId: string, cycle: number, innings?: number): BowlingStat[] {
-    const where = innings === undefined ? "" : " AND innings = ?";
-    const params: (string | number)[] = innings === undefined ? [matchId, cycle] : [matchId, cycle, innings];
-    return this.all<BowlingStat>(
-      `SELECT bowler AS name,
-              SUM(CASE WHEN legal = 1 THEN 1 ELSE 0 END) AS legalBalls,
-              SUM(total_runs) AS runs,
-              SUM(CASE WHEN wicket = 1 AND wicket_type <> 'run out' THEN 1 ELSE 0 END) AS wickets
+  async getBowlingCard(matchId: string, cycle: number, innings?: number): Promise<BowlingStat[]> {
+    const sql = `SELECT bowler AS name,
+              SUM(CASE WHEN legal = 1 THEN 1 ELSE 0 END)::int AS "legalBalls",
+              SUM(total_runs)::int AS runs,
+              SUM(CASE WHEN wicket = 1 AND wicket_type <> 'run out' THEN 1 ELSE 0 END)::int AS wickets
        FROM balls
-       WHERE match_id = ? AND cycle = ?${where}
+       WHERE match_id = $1 AND cycle = $2${innings === undefined ? "" : " AND innings = $3"}
        GROUP BY bowler
-       ORDER BY wickets DESC, runs ASC`,
-      ...params,
-    );
+       ORDER BY wickets DESC, runs ASC`;
+    const rows =
+      innings === undefined
+        ? await this.all<BowlingStat>(sql, matchId, cycle)
+        : await this.all<BowlingStat>(sql, matchId, cycle, innings);
+    return rows.map((row) => ({
+      name: row.name,
+      legalBalls: Number(row.legalBalls),
+      runs: Number(row.runs),
+      wickets: Number(row.wickets),
+    }));
   }
 
-  getLastWicket(matchId: string, cycle: number, innings?: number): Ball | undefined {
-    const where = innings === undefined ? "" : " AND innings = ?";
-    const params: (string | number)[] = innings === undefined ? [matchId, cycle] : [matchId, cycle, innings];
-    const row = this.get<BallRow>(
-      `SELECT * FROM balls WHERE match_id = ? AND cycle = ? AND wicket = 1${where} ORDER BY seq DESC LIMIT 1`,
-      ...params,
-    );
+  async getLastWicket(matchId: string, cycle: number, innings?: number): Promise<Ball | undefined> {
+    const row =
+      innings === undefined
+        ? await this.get<BallRow>(
+            "SELECT * FROM balls WHERE match_id = $1 AND cycle = $2 AND wicket = 1 ORDER BY seq DESC LIMIT 1",
+            matchId,
+            cycle,
+          )
+        : await this.get<BallRow>(
+            "SELECT * FROM balls WHERE match_id = $1 AND cycle = $2 AND wicket = 1 AND innings = $3 ORDER BY seq DESC LIMIT 1",
+            matchId,
+            cycle,
+            innings,
+          );
     return row ? mapBall(row) : undefined;
   }
 
-  getOverScores(matchId: string, cycle: number, innings: number): OverScoreRow[] {
-    return this.all<OverScoreRow>(
-      `SELECT over_number AS over, SUM(total_runs) AS runs
-       FROM balls WHERE match_id = ? AND cycle = ? AND innings = ?
+  async getOverScores(matchId: string, cycle: number, innings: number): Promise<OverScoreRow[]> {
+    const rows = await this.all<OverScoreRow>(
+      `SELECT over_number AS over, SUM(total_runs)::int AS runs
+       FROM balls WHERE match_id = $1 AND cycle = $2 AND innings = $3
        GROUP BY over_number ORDER BY over_number ASC`,
       matchId,
       cycle,
       innings,
     );
+    return rows.map((row) => ({ over: Number(row.over), runs: Number(row.runs) }));
   }
 
   /** All player names that have appeared in the current cycle. */
-  getPlayerNames(matchId: string, cycle: number): string[] {
-    const rows = this.all<{ name: string }>(
+  async getPlayerNames(matchId: string, cycle: number): Promise<string[]> {
+    const rows = await this.all<{ name: string }>(
       `SELECT DISTINCT name FROM (
-         SELECT batter AS name FROM balls WHERE match_id = ? AND cycle = ?
+         SELECT batter AS name FROM balls WHERE match_id = $1 AND cycle = $2
          UNION
-         SELECT bowler AS name FROM balls WHERE match_id = ? AND cycle = ?
-       ) ORDER BY name ASC`,
+         SELECT bowler AS name FROM balls WHERE match_id = $3 AND cycle = $4
+       ) AS players ORDER BY name ASC`,
       matchId,
       cycle,
       matchId,
@@ -699,19 +736,19 @@ export class Store {
 
   /* ── predictions ── */
 
-  createPrediction(input: {
+  async createPrediction(input: {
     matchId: string;
     userId: string;
     cycle: number;
     innings: number;
     over: number;
     bucket: Bucket;
-  }): Prediction {
+  }): Promise<Prediction> {
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     try {
-      this.run(
-        "INSERT INTO predictions (id, match_id, user_id, cycle, innings, over_number, bucket, points, scored, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)",
+      await this.run(
+        "INSERT INTO predictions (id, match_id, user_id, cycle, innings, over_number, bucket, points, scored, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, 0, $8)",
         id,
         input.matchId,
         input.userId,
@@ -725,16 +762,21 @@ export class Store {
       if (isUniqueViolation(error)) throw new UniqueViolationError("You already predicted this over");
       throw error;
     }
-    const row = this.get<PredictionRow>(
-      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.id = ?",
+    const row = await this.get<PredictionRow>(
+      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.id = $1",
       id,
-    )!;
-    return mapPrediction(row);
+    );
+    return mapPrediction(row!);
   }
 
-  getUserPredictions(matchId: string, userId: string, cycle: number, innings: number): Prediction[] {
-    const rows = this.all<PredictionRow>(
-      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.match_id = ? AND p.user_id = ? AND p.cycle = ? AND p.innings = ? ORDER BY p.over_number ASC",
+  async getUserPredictions(
+    matchId: string,
+    userId: string,
+    cycle: number,
+    innings: number,
+  ): Promise<Prediction[]> {
+    const rows = await this.all<PredictionRow>(
+      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.match_id = $1 AND p.user_id = $2 AND p.cycle = $3 AND p.innings = $4 ORDER BY p.over_number ASC",
       matchId,
       userId,
       cycle,
@@ -745,73 +787,85 @@ export class Store {
 
   /**
    * Score every unscored prediction for a completed over. Returns the runs and
-   * per-user results so the caller can broadcast them. Must be called inside a
-   * transaction (or its own single statements remain atomic via the caller).
+   * per-user results so the caller can broadcast them. Runs inside the caller's
+   * transaction when there is one.
    */
   scoreOver(
     matchId: string,
     cycle: number,
     innings: number,
     over: number,
-  ): { runs: number; bucket: Bucket; results: { userId: string; name: string; bucket: Bucket; points: number }[] } {
-    return this.transaction(() => {
-      const runs = this.getOverRuns(matchId, cycle, innings, over);
+  ): Promise<{
+    runs: number;
+    bucket: Bucket;
+    results: { userId: string; name: string; bucket: Bucket; points: number }[];
+  }> {
+    return this.transaction(async () => {
+      const runs = await this.getOverRuns(matchId, cycle, innings, over);
       const bucket = bucketForRuns(runs);
-      const pending = this.all<PredictionRow & { user_name: string }>(
+      const pending = await this.all<PredictionRow & { user_name: string }>(
         `SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id
-         WHERE p.match_id = ? AND p.cycle = ? AND p.innings = ? AND p.over_number = ? AND p.scored = 0`,
+         WHERE p.match_id = $1 AND p.cycle = $2 AND p.innings = $3 AND p.over_number = $4 AND p.scored = 0`,
         matchId,
         cycle,
         innings,
         over,
       );
-      const results = pending.map((row) => {
+      const results: { userId: string; name: string; bucket: Bucket; points: number }[] = [];
+      for (const row of pending) {
         const points = pointsForPrediction(row.bucket, runs);
-        this.run("UPDATE predictions SET points = ?, scored = 1 WHERE id = ?", points, row.id);
-        return { userId: row.user_id, name: row.user_name, bucket: row.bucket, points };
-      });
+        await this.run("UPDATE predictions SET points = $1, scored = 1 WHERE id = $2", points, row.id);
+        results.push({ userId: row.user_id, name: row.user_name, bucket: row.bucket, points });
+      }
       results.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
       return { runs, bucket, results };
     });
   }
 
-  leaderboard(matchId: string, limit = 50): LeaderboardEntry[] {
-    const rows = this.all<{
+  async leaderboard(matchId: string, limit = 50): Promise<LeaderboardEntry[]> {
+    const rows = await this.all<{
       userId: string;
       name: string;
       points: number;
       predictions: number;
       exact: number;
     }>(
-      `SELECT u.id AS userId, u.name AS name,
-              SUM(COALESCE(p.points, 0)) AS points,
-              COUNT(*) AS predictions,
-              SUM(CASE WHEN p.points = 10 THEN 1 ELSE 0 END) AS exact
+      `SELECT u.id AS "userId", u.name AS name,
+              SUM(COALESCE(p.points, 0))::int AS points,
+              COUNT(*)::int AS predictions,
+              SUM(CASE WHEN p.points = 10 THEN 1 ELSE 0 END)::int AS exact
        FROM predictions p JOIN users u ON u.id = p.user_id
-       WHERE p.match_id = ? AND p.scored = 1
+       WHERE p.match_id = $1 AND p.scored = 1
        GROUP BY u.id
        ORDER BY points DESC, exact DESC, MIN(p.created_at) ASC, LOWER(u.name) ASC, u.id ASC
-       LIMIT ?`,
+       LIMIT $2`,
       matchId,
       limit,
     );
-    return rows.map((row, index) => ({ ...row, rank: index + 1 }));
+    return rows.map((row, index) => ({
+      userId: row.userId,
+      name: row.name,
+      points: Number(row.points),
+      predictions: Number(row.predictions),
+      exact: Number(row.exact),
+      rank: index + 1,
+    }));
   }
 
   /* ── chat ── */
 
-  insertChat(input: { matchId: string; userId: string; text: string }): ChatMessage {
+  async insertChat(input: { matchId: string; userId: string; text: string }): Promise<ChatMessage> {
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    this.run(
-      "INSERT INTO chat_messages (id, match_id, user_id, text, created_at) VALUES (?, ?, ?, ?, ?)",
+    await this.run(
+      "INSERT INTO chat_messages (id, match_id, user_id, text, created_at) VALUES ($1, $2, $3, $4, $5)",
       id,
       input.matchId,
       input.userId,
       input.text,
       createdAt,
     );
-    const user = this.findUserById(input.userId);
+    const user = await this.findUserById(input.userId);
     return {
       id,
       matchId: input.matchId,
@@ -822,10 +876,10 @@ export class Store {
     };
   }
 
-  listChat(matchId: string, limit = 60): ChatMessage[] {
-    const rows = this.all<ChatRow>(
+  async listChat(matchId: string, limit = 60): Promise<ChatMessage[]> {
+    const rows = await this.all<ChatRow>(
       `SELECT c.*, u.name AS name FROM chat_messages c JOIN users u ON u.id = c.user_id
-       WHERE c.match_id = ? ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?`,
+       WHERE c.match_id = $1 ORDER BY c.seq DESC LIMIT $2`,
       matchId,
       limit,
     );
@@ -834,17 +888,17 @@ export class Store {
 
   /* ── summaries ── */
 
-  insertSummary(input: {
+  async insertSummary(input: {
     matchId: string;
     cycle: number;
     innings: number;
     summary: string;
     highlights: string[];
-  }): InningsSummary {
+  }): Promise<InningsSummary> {
     const id = randomUUID();
     const createdAt = new Date().toISOString();
-    this.run(
-      "INSERT INTO innings_summaries (id, match_id, cycle, innings, summary, highlights, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    await this.run(
+      "INSERT INTO innings_summaries (id, match_id, cycle, innings, summary, highlights, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
       id,
       input.matchId,
       input.cycle,
@@ -856,15 +910,15 @@ export class Store {
     return { id, ...input, createdAt };
   }
 
-  listSummaries(matchId: string, cycle?: number): InningsSummary[] {
+  async listSummaries(matchId: string, cycle?: number): Promise<InningsSummary[]> {
     const rows =
       cycle === undefined
-        ? this.all<SummaryRow>(
-            "SELECT * FROM innings_summaries WHERE match_id = ? ORDER BY created_at ASC, rowid ASC",
+        ? await this.all<SummaryRow>(
+            "SELECT * FROM innings_summaries WHERE match_id = $1 ORDER BY seq ASC",
             matchId,
           )
-        : this.all<SummaryRow>(
-            "SELECT * FROM innings_summaries WHERE match_id = ? AND cycle = ? ORDER BY created_at ASC, rowid ASC",
+        : await this.all<SummaryRow>(
+            "SELECT * FROM innings_summaries WHERE match_id = $1 AND cycle = $2 ORDER BY seq ASC",
             matchId,
             cycle,
           );

@@ -27,7 +27,7 @@ describe("delivery engine: scorecard correctness", () => {
   });
 
   it("counts only legal balls in overs and keeps the score snapshot correct", async () => {
-    const wide = deliver({ extraType: "wide" });
+    const wide = await deliver({ extraType: "wide" });
     expect(wide.ball).toMatchObject({
       seq: 1,
       legal: false,
@@ -39,7 +39,7 @@ describe("delivery engine: scorecard correctness", () => {
       score: { runs: 1, wickets: 0, overs: "0.0", legalBalls: 0, runRate: 0 },
     });
 
-    const noball = deliver({ extraType: "noball", runsOffBat: 4 });
+    const noball = await deliver({ extraType: "noball", runsOffBat: 4 });
     expect(noball.ball).toMatchObject({
       seq: 2,
       legal: false,
@@ -52,10 +52,11 @@ describe("delivery engine: scorecard correctness", () => {
     });
 
     // Sanity: the two illegal deliveries did not advance the over.
-    expect(built.ctx.store.getMatchState("demo")!.currentOver).toBe(1);
+    expect((await built.ctx.store.getMatchState("demo"))!.currentOver).toBe(1);
 
     const legal = [1, 0, 2, 4, 1, 1];
-    const outcomes = legal.map((runs) => deliver({ runsOffBat: runs }));
+    const outcomes = [];
+    for (const runs of legal) outcomes.push(await deliver({ runsOffBat: runs }));
     expect(outcomes.slice(0, 5).every((outcome) => !outcome.overCompleted)).toBe(true);
     expect(outcomes[5]!.overCompleted).toBe(true);
 
@@ -68,10 +69,10 @@ describe("delivery engine: scorecard correctness", () => {
       score: { runs: 15, wickets: 0, overs: "1.0", legalBalls: 6, runRate: 15 },
     });
 
-    const state = built.ctx.store.getMatchState("demo")!;
+    const state = (await built.ctx.store.getMatchState("demo"))!;
     expect(state.currentOver).toBe(2);
     expect(state.score).toEqual({ runs: 15, wickets: 0, overs: "1.0", legalBalls: 6, runRate: 15 });
-    expect(built.ctx.store.getOverRuns("demo", 1, 1, 1)).toBe(15);
+    expect(await built.ctx.store.getOverRuns("demo", 1, 1, 1)).toBe(15);
   });
 
   it("persists every delivery with a gap-free sequence and exposes it via the API", async () => {
@@ -90,7 +91,7 @@ describe("delivery engine: scorecard correctness", () => {
   });
 
   it("records wickets and advances the over without counting illegal balls", async () => {
-    const wicket = deliver({ wicket: true, wicketType: "bowled", dismissed: "Test Batter" });
+    const wicket = await deliver({ wicket: true, wicketType: "bowled", dismissed: "Test Batter" });
     expect(wicket.ball).toMatchObject({
       seq: 9,
       over: 2,
@@ -102,16 +103,16 @@ describe("delivery engine: scorecard correctness", () => {
       score: { runs: 15, wickets: 1, overs: "1.1", legalBalls: 7 },
     });
 
-    for (let i = 0; i < 5; i += 1) deliver({ runsOffBat: 1 });
-    const state = built.ctx.store.getMatchState("demo")!;
+    for (let i = 0; i < 5; i += 1) await deliver({ runsOffBat: 1 });
+    const state = (await built.ctx.store.getMatchState("demo"))!;
     expect(state.score).toMatchObject({ runs: 20, wickets: 1, overs: "2.0", legalBalls: 12 });
     expect(state.currentOver).toBe(3);
   });
 
   it("stores grounded one-line commentary for every ball, off the live path", async () => {
     const balls = await waitFor(
-      () => {
-        const all = built.ctx.store.listBallsSince("demo", 0);
+      async () => {
+        const all = await built.ctx.store.listBallsSince("demo", 0);
         return all.every((ball) => ball.commentary !== null) ? all : undefined;
       },
       3000,
@@ -142,17 +143,17 @@ describe("simulator lifecycle", () => {
     const built = await makeApp();
     const { simulator, store } = built.ctx;
 
-    let completed = store.getMatch("demo");
+    let completed = await store.getMatch("demo");
     for (let i = 0; i < 600 && completed?.status !== "completed"; i += 1) {
-      simulator.step(1);
-      completed = store.getMatch("demo");
+      await simulator.step(1);
+      completed = await store.getMatch("demo");
     }
     expect(completed?.status).toBe("completed");
     expect(completed?.result).toMatch(/won by|tied/);
 
     const summaries = await waitFor(
-      () => {
-        const list = store.listSummaries("demo", 1);
+      async () => {
+        const list = await store.listSummaries("demo", 1);
         return list.length === 2 ? list : undefined;
       },
       4000,
@@ -165,25 +166,25 @@ describe("simulator lifecycle", () => {
     }
     expect(summaries.map((summary) => summary.innings)).toEqual([1, 2]);
 
-    const seqBefore = store.maxSeq("demo");
+    const seqBefore = await store.maxSeq("demo");
     expect(seqBefore).toBeGreaterThan(20);
 
     // One more step after completion starts a new cycle; seq keeps increasing.
-    const result = simulator.step(1);
+    const result = await simulator.step(1);
     expect(result.generated).toBe(1);
     expect(result.balls[0]!.seq).toBe(seqBefore + 1);
 
-    const match = store.getMatch("demo")!;
+    const match = (await store.getMatch("demo"))!;
     expect(match.cycle).toBe(2);
     expect(match.status).toBe("live");
     expect(match.current_innings).toBe(1);
-    const state = store.getMatchState("demo")!;
+    const state = (await store.getMatchState("demo"))!;
     expect(state.score.runs).toBe(result.balls[0]!.score.runs);
     expect(state.score.legalBalls).toBeLessThanOrEqual(1);
     expect(state.innings?.battingTeam).toBe("India");
 
     // History is retained: replay from zero includes every cycle.
-    expect(store.listBallsSince("demo", 0)).toHaveLength(seqBefore + 1);
+    expect(await store.listBallsSince("demo", 0)).toHaveLength(seqBefore + 1);
 
     await built.close();
   });
@@ -191,7 +192,7 @@ describe("simulator lifecycle", () => {
   it("drives the demo automatically with at least one ball every 3 seconds", async () => {
     const built = await makeApp({ simulator: true, ballIntervalMs: 500 });
     expect(built.ctx.simulator.isRunning).toBe(true);
-    await waitFor(() => built.ctx.store.maxSeq("demo") >= 2, 3000, "automatic balls");
+    await waitFor(async () => (await built.ctx.store.maxSeq("demo")) >= 2, 3000, "automatic balls");
     await built.close();
     expect(built.ctx.simulator.isRunning).toBe(false);
   });

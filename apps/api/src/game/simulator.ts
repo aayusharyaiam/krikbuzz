@@ -41,6 +41,9 @@ export class Simulator {
   private running = false;
   private resetAt: number | null = null;
   private readonly matchId: string;
+  /** In-process mutex: timer ticks and admin `step()` never interleave. */
+  private chain: Promise<void> = Promise.resolve();
+  private inFlight: Promise<void> | null = null;
 
   constructor(
     private readonly store: Store,
@@ -61,25 +64,39 @@ export class Simulator {
     this.schedule(200);
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    await (this.inFlight ?? Promise.resolve());
+  }
+
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn);
+    this.chain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   private schedule(delayMs: number): void {
     if (!this.running) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      this.tick();
-      this.schedule(this.intervalMs);
+      if (!this.running) return;
+      const run: Promise<void> = this.exclusive(() => this.tick()).finally(() => {
+        this.inFlight = null;
+        this.schedule(this.intervalMs);
+      });
+      this.inFlight = run;
     }, delayMs);
     this.timer.unref?.();
   }
 
-  private tick(): void {
+  private async tick(): Promise<void> {
     try {
-      const match = this.store.getMatch(this.matchId);
+      const match = await this.store.getMatch(this.matchId);
       if (!match) return;
 
       if (match.status === "completed") {
@@ -88,14 +105,14 @@ export class Simulator {
           return;
         }
         if (Date.now() >= this.resetAt) {
-          this.engine.resetCycle(this.matchId);
+          await this.engine.resetCycle(this.matchId);
           this.resetAt = null;
         }
         return;
       }
 
       this.resetAt = null;
-      this.stepSync();
+      await this.stepOnce();
     } catch (error) {
       console.error("[simulator] tick failed", error);
     }
@@ -105,25 +122,28 @@ export class Simulator {
    * Generate balls immediately. Used by POST /api/matches/:id/simulate.
    * If the match has finished, a new cycle starts first.
    */
-  step(count = 1): StepResult {
-    const balls: Ball[] = [];
-    const target = Math.max(1, Math.min(count, 600));
-    for (let i = 0; i < target; i += 1) {
-      let match = this.store.getMatch(this.matchId);
-      if (!match) break;
-      if (match.status === "completed") {
-        this.engine.resetCycle(this.matchId);
-        this.resetAt = null;
-        match = this.store.getMatch(this.matchId);
+  step(count = 1): Promise<StepResult> {
+    return this.exclusive(async () => {
+      const balls: Ball[] = [];
+      const target = Math.max(1, Math.min(count, 600));
+      for (let i = 0; i < target; i += 1) {
+        let match = await this.store.getMatch(this.matchId);
+        if (!match) break;
+        if (match.status === "completed") {
+          await this.engine.resetCycle(this.matchId);
+          this.resetAt = null;
+          match = await this.store.getMatch(this.matchId);
+          if (!match) break;
+        }
+        const ball = await this.stepOnce();
+        if (!ball) break;
+        balls.push(ball);
       }
-      const ball = this.stepSync();
-      if (!ball) break;
-      balls.push(ball);
-    }
-    return { generated: balls.length, balls };
+      return { generated: balls.length, balls };
+    });
   }
 
-  private initSimState(match: MatchRow, innings: InningsRow): SimState {
+  private async initSimState(match: MatchRow, innings: InningsRow): Promise<SimState> {
     const batting = squadFor(innings.batting_team);
     const bowling = squadFor(innings.bowling_team);
     const state: SimState = {
@@ -139,7 +159,7 @@ export class Simulator {
       nextBatterIndex: 2,
       bowlerIndex: 0,
     };
-    this.store.setSimState(this.matchId, state);
+    await this.store.setSimState(this.matchId, state);
     return state;
   }
 
@@ -192,24 +212,24 @@ export class Simulator {
     };
   }
 
-  private stepSync(): Ball | null {
-    const match = this.store.getMatch(this.matchId);
+  private async stepOnce(): Promise<Ball | null> {
+    const match = await this.store.getMatch(this.matchId);
     if (!match || match.status === "completed") return null;
-    const innings = this.store.getInnings(this.matchId, match.cycle, match.current_innings);
+    const innings = await this.store.getInnings(this.matchId, match.cycle, match.current_innings);
     if (!innings || innings.status !== "live") return null;
 
     let sim = parseSimState(match.sim_state);
     if (!sim || sim.cycle !== match.cycle || sim.innings !== match.current_innings) {
-      sim = this.initSimState(match, innings);
+      sim = await this.initSimState(match, innings);
     }
 
-    const seq = this.store.maxSeq(this.matchId) + 1;
+    const seq = (await this.store.maxSeq(this.matchId)) + 1;
     const delivery = this.nextDelivery(sim, match, seq);
-    const outcome = this.engine.applyDelivery(this.matchId, delivery);
+    const outcome = await this.engine.applyDelivery(this.matchId, delivery);
 
     if (outcome.matchCompleted || outcome.inningsCompleted) {
       // Next innings/cycle initialises a fresh batting card on the next ball.
-      this.store.setSimState(this.matchId, null);
+      await this.store.setSimState(this.matchId, null);
       return outcome.ball;
     }
 
@@ -233,7 +253,7 @@ export class Simulator {
       sim.bowler = sim.bowlingAttack[sim.bowlerIndex]!;
     }
 
-    this.store.setSimState(this.matchId, sim);
+    await this.store.setSimState(this.matchId, sim);
     return ball;
   }
 }

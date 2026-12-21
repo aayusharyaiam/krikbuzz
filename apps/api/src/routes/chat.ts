@@ -17,10 +17,10 @@ export function registerChatRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.get("/api/matches/:id/chat", async (request, reply) => {
     const { id } = request.params as { id: string };
     const query = request.query as { limit?: string };
-    if (!store.getMatch(id)) return reply.code(404).send({ error: "Match not found" });
+    if (!(await store.getMatch(id))) return reply.code(404).send({ error: "Match not found" });
     const parsed = Number(query.limit ?? 60);
     const limit = Number.isFinite(parsed) ? Math.min(200, Math.max(1, Math.floor(parsed))) : 60;
-    return { messages: store.listChat(id, limit) };
+    return { messages: await store.listChat(id, limit) };
   });
 
   app.post(
@@ -31,7 +31,7 @@ export function registerChatRoutes(app: FastifyInstance, ctx: AppContext): void 
       const { text: rawText } = request.body as { text: string };
       const user = request.user!;
 
-      if (!store.getMatch(id)) return reply.code(404).send({ error: "Match not found" });
+      if (!(await store.getMatch(id))) return reply.code(404).send({ error: "Match not found" });
 
       const text = rawText.replace(/\s+/g, " ").trim();
       if (text.length === 0) {
@@ -61,7 +61,7 @@ export function registerChatRoutes(app: FastifyInstance, ctx: AppContext): void 
         });
       }
 
-      const message = store.insertChat({ matchId: id, userId: user.id, text });
+      const message = await store.insertChat({ matchId: id, userId: user.id, text });
       hub.publish(id, { type: "chat", matchId: id, message });
       reply.header("X-RateLimit-Limit", String(config.chat.maxMessages));
       reply.header("X-RateLimit-Remaining", String(limit.remaining));

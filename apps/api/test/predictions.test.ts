@@ -88,7 +88,7 @@ describe("predictions, locking and leaderboard", () => {
   });
 
   it("locks the current over once its first ball is bowled and opens the next", async () => {
-    deliver(1); // over 1, ball 1
+    await deliver(1); // over 1, ball 1
 
     const locked = await predict(fanD, { innings: 1, over: 1, bucket: "6-10" });
     expect(locked.statusCode).toBe(409);
@@ -104,9 +104,9 @@ describe("predictions, locking and leaderboard", () => {
 
   it("scores 10 for exact, 3 for adjacent, 0 otherwise once the over completes", async () => {
     // Over 1 finishes on 1 + 1 + 4 + 0 + 0 + 2 = 8 runs -> bucket "6-10".
-    for (const runs of [1, 4, 0, 0, 2]) deliver(runs);
+    for (const runs of [1, 4, 0, 0, 2]) await deliver(runs);
 
-    const state = built.ctx.store.getMatchState("demo")!;
+    const state = (await built.ctx.store.getMatchState("demo"))!;
     expect(state.currentOver).toBe(2);
     expect(state.score).toMatchObject({ runs: 8, wickets: 0, overs: "1.0", legalBalls: 6 });
 
@@ -144,8 +144,8 @@ describe("predictions, locking and leaderboard", () => {
     expect((await predict(fanD, { innings: 1, over: 2, bucket: "0-5" })).statusCode).toBe(201);
 
     // Over 2: 6 + 0 + 1 + 0 + 4 + 1 = 12 -> "11+"
-    for (const runs of [6, 0, 1, 0, 4, 1]) deliver(runs);
-    const state = built.ctx.store.getMatchState("demo")!;
+    for (const runs of [6, 0, 1, 0, 4, 1]) await deliver(runs);
+    const state = (await built.ctx.store.getMatchState("demo"))!;
     expect(state.score).toMatchObject({ runs: 20, overs: "2.0" });
 
     const rows = await leaderboard();
@@ -157,7 +157,7 @@ describe("predictions, locking and leaderboard", () => {
     expect(byName.get("Divya")).toMatchObject({ points: 0, predictions: 1 });
 
     // During over 3, fan D may predict over 4 but not over 3.
-    deliver(0);
+    await deliver(0);
     expect((await predict(fanD, { innings: 1, over: 3, bucket: "0-5" })).statusCode).toBe(409);
     expect((await predict(fanD, { innings: 1, over: 4, bucket: "6-10" })).statusCode).toBe(201);
   });

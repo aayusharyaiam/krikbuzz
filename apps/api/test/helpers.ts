@@ -9,6 +9,7 @@ export const TEST_ADMIN = {
 
 export async function makeApp(overrides: Partial<BuildAppOptions> = {}): Promise<BuiltApp> {
   return buildApp({
+    databaseUrl: "",
     dbPath: ":memory:",
     simulator: false,
     webDist: false,
@@ -79,13 +80,13 @@ export function loginAdmin(app: FastifyInstance): Promise<string> {
 }
 
 export async function waitFor<T>(
-  fn: () => T | undefined | null | false,
+  fn: () => T | Promise<T | undefined | null | false> | undefined | null | false,
   timeoutMs = 3000,
   label = "condition",
 ): Promise<T> {
   const started = Date.now();
   for (;;) {
-    const value = fn();
+    const value = await fn();
     if (value) return value;
     if (Date.now() - started > timeoutMs) throw new Error(`Timed out waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 15));

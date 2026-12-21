@@ -47,16 +47,17 @@ export class SummaryService {
 
   private async run({ matchId, cycle, innings: inningsNumber }: SummaryInput): Promise<void> {
     if (this.stopped) return;
-    const existing = this.store.listSummaries(matchId, cycle);
+    const existing = await this.store.listSummaries(matchId, cycle);
     if (existing.some((summary) => summary.innings === inningsNumber)) return;
 
-    const match = this.store.getMatch(matchId);
-    const innings = this.store.getInnings(matchId, cycle, inningsNumber);
+    const [match, innings, batting, bowling, overScores] = await Promise.all([
+      this.store.getMatch(matchId),
+      this.store.getInnings(matchId, cycle, inningsNumber),
+      this.store.getBattingCard(matchId, cycle, inningsNumber),
+      this.store.getBowlingCard(matchId, cycle, inningsNumber),
+      this.store.getOverScores(matchId, cycle, inningsNumber),
+    ]);
     if (!match || !innings) return;
-
-    const batting = this.store.getBattingCard(matchId, cycle, inningsNumber);
-    const bowling = this.store.getBowlingCard(matchId, cycle, inningsNumber);
-    const overScores = this.store.getOverScores(matchId, cycle, inningsNumber);
 
     const top = batting[0] ?? null;
     const bowler = bowling[0] ?? null;
@@ -137,15 +138,21 @@ export class SummaryService {
     }
 
     // Re-check in case a concurrent call generated it while we awaited the model.
-    if (this.store.listSummaries(matchId, cycle).some((item) => item.innings === inningsNumber)) return;
+    if (
+      this.stopped ||
+      (await this.store.listSummaries(matchId, cycle)).some((item) => item.innings === inningsNumber)
+    ) {
+      return;
+    }
 
-    const saved: InningsSummary = this.store.insertSummary({
+    const saved: InningsSummary = await this.store.insertSummary({
       matchId,
       cycle,
       innings: inningsNumber,
       summary,
       highlights: highlights.slice(0, 3),
     });
+    if (this.stopped) return;
     this.hub.publish(matchId, { type: "innings_summary", matchId, summary: saved });
   }
 }

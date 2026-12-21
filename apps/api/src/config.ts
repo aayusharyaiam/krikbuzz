@@ -30,7 +30,10 @@ export const config = {
   env: process.env.NODE_ENV ?? "development",
   port: num(process.env.PORT, 4000),
   host: process.env.HOST ?? "0.0.0.0",
-  dbPath: process.env.DB_PATH?.trim() || path.join(packageRoot, "data", "krikbuzz.db"),
+  /** Hosted Postgres connection string (Neon in production). Empty uses embedded PGlite. */
+  databaseUrl: process.env.DATABASE_URL?.trim() ?? "",
+  /** Embedded PGlite data directory used when DATABASE_URL is not set. ":memory:" for ephemeral. */
+  pglitePath: process.env.PGLITE_PATH?.trim() || path.join(packageRoot, "data", "pglite"),
   jwtSecret: process.env.JWT_SECRET ?? "krikbuzz-dev-secret-change-me",
   jwtTtlSeconds: num(process.env.JWT_TTL_SECONDS, 60 * 60 * 24 * 7),
   admin: {

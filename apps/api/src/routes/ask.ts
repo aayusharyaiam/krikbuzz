@@ -17,7 +17,7 @@ export function registerAskRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post("/api/matches/:id/ask", { schema: askSchema }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const { question: rawQuestion } = request.body as { question: string };
-    if (!store.getMatch(id)) return reply.code(404).send({ error: "Match not found" });
+    if (!(await store.getMatch(id))) return reply.code(404).send({ error: "Match not found" });
     const question = rawQuestion.trim();
     if (question.length === 0) {
       return reply.code(400).send({ error: "Question cannot be empty" });

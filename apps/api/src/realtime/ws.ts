@@ -85,6 +85,15 @@ export interface WsHandle {
   close(): Promise<void>;
 }
 
+function rejectUpgrade(socket: Duplex, status: string): void {
+  try {
+    if (socket.writable) socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+  } catch {
+    // ignore
+  }
+  socket.destroy();
+}
+
 /**
  * Attach the `/ws?matchId=<id>&since=<seq>` endpoint to the HTTP server.
  *
@@ -99,18 +108,31 @@ export function attachWebSocket(server: HttpServer, store: Store, hub: Hub): WsH
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     const query = parseWsQuery(request.url);
     if (!query.matchId) {
-      socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-      socket.destroy();
+      rejectUpgrade(socket, "400 Bad Request");
       return;
     }
-    if (!store.getMatch(query.matchId)) {
-      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-    wss.handleUpgrade(request, socket, head, (ws) => {
-      handleConnection(ws, query.matchId!, query.since);
+    const matchId = query.matchId;
+    socket.on("error", () => {
+      // A client that drops during the async lookup must not crash the server.
     });
+
+    // The match lookup is async (Postgres); answer the upgrade afterwards.
+    void (async () => {
+      try {
+        const match = await store.getMatch(matchId);
+        if (socket.destroyed) return;
+        if (!match) {
+          rejectUpgrade(socket, "404 Not Found");
+          return;
+        }
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          handleConnection(ws, matchId, query.since);
+        });
+      } catch (error) {
+        console.error("[ws] upgrade failed", error);
+        rejectUpgrade(socket, "500 Internal Server Error");
+      }
+    })();
   };
 
   const handleConnection = (ws: WebSocket, matchId: string, since: number): void => {
@@ -135,15 +157,16 @@ export function attachWebSocket(server: HttpServer, store: Store, hub: Hub): WsH
     });
 
     void (async () => {
-      const state = store.getMatchState(matchId);
-      const latestSeq = store.maxSeq(matchId);
-      client.sendDirect(
-        JSON.stringify({ type: "hello", matchId, seq: latestSeq, state }),
-      );
+      const [state, latestSeq] = await Promise.all([
+        store.getMatchState(matchId),
+        store.maxSeq(matchId),
+      ]);
+      if (!client.isOpen()) return;
+      client.sendDirect(JSON.stringify({ type: "hello", matchId, seq: latestSeq, state }));
 
-      // Snapshot the backlog synchronously. Live balls published while we
-      // yield between batches are captured by hub -> client.pending.
-      const backlog = store.listBallsSince(matchId, since);
+      // Snapshot the backlog. Live balls published while we yield between
+      // batches are captured by hub -> client.pending.
+      const backlog = await store.listBallsSince(matchId, since);
       for (let index = 0; index < backlog.length; index += BACKLOG_BATCH) {
         if (!client.isOpen()) return;
         const batch = backlog.slice(index, index + BACKLOG_BATCH);

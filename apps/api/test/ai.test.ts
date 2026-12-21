@@ -38,7 +38,7 @@ describe("AI guardrails", () => {
     fake = new FakeLlm();
     built = await makeApp({ llm: fake });
     fan = await signup(built.app, "Guardrail Fan", "guardrail@test.local");
-    built.ctx.engine.applyDelivery("demo", {
+    await built.ctx.engine.applyDelivery("demo", {
       batter: "Virat Kohli",
       bowler: "Mitchell Starc",
       runsOffBat: 4,
@@ -73,8 +73,8 @@ describe("AI guardrails", () => {
 
   it("rejects ungrounded LLM commentary and stores the grounded fallback", async () => {
     const ball = await waitFor(
-      () => {
-        const stored = built.ctx.store.listBallsSince("demo", 0)[0];
+      async () => {
+        const stored = (await built.ctx.store.listBallsSince("demo", 0))[0];
         return stored?.commentary ? stored : undefined;
       },
       3000,
@@ -101,7 +101,7 @@ describe("AI guardrails", () => {
     const chat = await post(built.app, "/api/matches/demo/chat", { text: "Great start!" }, fan.token);
     expect(chat.statusCode).toBe(201);
 
-    built.ctx.engine.applyDelivery("demo", {
+    await built.ctx.engine.applyDelivery("demo", {
       batter: "Virat Kohli",
       bowler: "Mitchell Starc",
       runsOffBat: 1,
@@ -109,8 +109,8 @@ describe("AI guardrails", () => {
       wicket: false,
     });
     const second = await waitFor(
-      () => {
-        const balls = built.ctx.store.listBallsSince("demo", 0);
+      async () => {
+        const balls = await built.ctx.store.listBallsSince("demo", 0);
         return balls.length >= 2 && balls[1]!.commentary ? balls[1]! : undefined;
       },
       3000,

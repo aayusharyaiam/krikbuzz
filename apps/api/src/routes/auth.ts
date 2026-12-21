@@ -65,7 +65,12 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
     // Role is never taken from the request body: every signup is a fan.
     let user;
     try {
-      user = store.createUser({ email, passwordHash: hashPassword(password), name, role: "fan" });
+      user = await store.createUser({
+        email,
+        passwordHash: hashPassword(password),
+        name,
+        role: "fan",
+      });
     } catch (error) {
       if (error instanceof UniqueViolationError) {
         return reply.code(409).send({ error: "An account with this email already exists" });
@@ -84,7 +89,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
   app.post("/api/auth/login", { schema: loginSchema }, async (request, reply) => {
     const body = request.body as LoginBody;
     const email = body.email.trim().toLowerCase();
-    const user = store.findUserByEmail(email);
+    const user = await store.findUserByEmail(email);
     if (!user || !verifyPassword(body.password, user.password_hash)) {
       return reply.code(401).send({ error: "Invalid email or password" });
     }
@@ -98,7 +103,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
   });
 
   app.get("/api/auth/me", { preHandler: guards.requireAuth }, async (request, reply) => {
-    const row = store.findUserById(request.user!.id);
+    const row = await store.findUserById(request.user!.id);
     if (!row) return reply.code(401).send({ error: "Authentication required" });
     return reply.code(200).send({ user: mapUser(row) });
   });
