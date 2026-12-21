@@ -15,6 +15,7 @@ No API key is required. With no LLM provider configured, every AI feature uses d
 - [WebSocket protocol](#websocket-protocol)
 - [AI design](#ai-design)
 - [Testing, verification, and scripts](#testing-verification-and-scripts)
+- [Development workflow](#development-workflow)
 - [Deployment status and plan](#deployment-status-and-plan)
 - [Memory and context tooling](#memory-and-context-tooling)
 - [Engineering walkthrough answers](#engineering-walkthrough-answers)
@@ -125,10 +126,10 @@ krikbuzz/
 ├── apps/web/
 │   ├── src/                  React 19 app: components, pages, hooks, auth, lib
 │   └── public/               manifest.webmanifest, sw.js, icon.svg
-├── scripts/                  smoke.mjs, fanout-50.mjs
-├── graphify-out/             committed code graph, report, and HTML view
-├── memory/                   Headroom memory seed
-└── AGENTS.md                 agent workflow companion document
+├── scripts/                  tracked smoke.mjs and fanout-50.mjs
+├── graphify-out/             tracked graph.json, GRAPH_REPORT.md, graph.html, manifest.json (cache gitignored)
+├── memory/                   tracked Headroom memory seed (krikbuzz-memories.json)
+└── AGENTS.md                 repo-root agent workflow companion document
 ```
 
 **HTTP request path.** A route parses and validates input, a guard resolves the bearer token and re-reads the user from the database (`requireAuth` / `requireAdmin`), then the route calls `Store`. `Store.transaction()` uses `AsyncLocalStorage` so nested store calls join the active transaction without threading a client through every method. Writes that change the score run inside `Engine.applyDelivery`, which locks the match row, commits, and only then publishes events.
@@ -305,23 +306,30 @@ BASE_URL=http://localhost:4000 pnpm smoke
 pnpm smoke:50
 ```
 
-`scripts/smoke.mjs` exercises health, match listing, signup/login/me, seeded admin login, fan 403 on `/simulate`, WebSocket replay and live ball fan-out (under 1 s), ball and state endpoints, prediction acceptance/duplicate/lock, leaderboard, chat storage/history/moderation, grounded Ask answers and refusal, and the commentary line on a new ball. All checks passed against a local server using PGlite. `scripts/fanout-50.mjs` connects fans with `since=<latestSeq>`, simulates one ball, and reports min/avg/max latency and spread; the 50-fan run passed.
+Both verification scripts are tracked in `scripts/`. `scripts/smoke.mjs` exercises health, match listing, signup/login/me, seeded admin login, fan 403 on `/simulate`, WebSocket replay and live ball fan-out (under 1 s), ball and state endpoints, prediction acceptance/duplicate/lock, leaderboard, chat storage/history/moderation, grounded Ask answers and refusal, and the commentary line on a new ball. In the final local run against the built API serving `apps/web/dist` on PGlite, it passed **28/28 checks**. `scripts/fanout-50.mjs` connects fans with `since=<latestSeq>`, simulates one ball, and reports min/avg/max latency and spread; the final run passed **50/50 fans** receiving that ball within 1000 ms (min 8 ms, avg 9 ms, max 9 ms, spread 1 ms).
 
 Browser verification was performed with Playwright at desktop 1280x900 and mobile 390x844: scoreboard and tabs rendered, live WebSocket feed updated, no horizontal overflow, signup → chat → Ask flow worked, and no console errors were observed.
+
+## Development workflow
+
+- Run `pnpm -r typecheck`, `pnpm -r test`, and `pnpm build` before every commit.
+- Update `README.md` via the `docs-writer` agent before each commit so documentation matches the change.
+- Never commit `.env`; only `.env.example` is tracked. Keep local Neon credentials in the gitignored file.
+- After code changes, refresh the graph with `graphify update .` and regenerate the report/HTML with `graphify cluster-only . --no-label`; when durable project facts change, update `memory/krikbuzz-memories.json` and re-import it into Headroom.
 
 ## Deployment status and plan
 
 Current state:
 
-- The GitHub repository target/remote is `aayusharyaiam/krikbuzz` once pushed; no remote is configured in this working copy yet.
+- The source is a public GitHub repository at <https://github.com/aayusharyaiam/krikbuzz>, created and pushed with `gh repo create krikbuzz --public`. This is the repository URL, not a hosted application URL.
 - Neon project `royal-band-29244294` (`krikbuzz`, `aws-us-east-1`, PostgreSQL 17) is provisioned. `DATABASE_URL` lives only in the local gitignored `.env`.
-- Vercel CLI is not authenticated here (`vercel whoami` reports "Logged out"). More importantly, the API is a long-lived Fastify + `ws` server with an in-process simulator, so it is not compatible with Vercel serverless functions as-is. Vercel could host only the built static frontend (`apps/web/dist`) while the API runs elsewhere; that split would require adding explicit frontend API/WS URL configuration, which does not exist today.
+- Vercel CLI is not authenticated here (`vercel whoami` reports "Logged out"). More importantly, the API is a long-lived Fastify + `ws` server with an in-process simulator, so it is not compatible with Vercel serverless functions as-is. Vercel could host only the built static frontend (`apps/web/dist`) while the API runs elsewhere; that split would require adding explicit frontend API/WS URL configuration, which does not exist today. A live deployment therefore still requires either `vercel login` for the static frontend or a persistent API host backed by Neon.
 
 Recommended topology: deploy the API — which already serves the built web client — on a persistent container/VM host with WebSocket support and sticky sessions (for example Fly.io, Render, Railway, or ECS), backed by Neon. Enable `REDIS_URL` when running more than one instance for cross-instance fan-out. Alternatively, deploy the web bundle to Vercel and point it at an API hosted separately. Keep the simulator single-leader in any multi-instance setup.
 
 Concrete next steps:
 
-1. Configure a remote and push the repository to `aayusharyaiam/krikbuzz`.
+1. Push further changes to the public repository at <https://github.com/aayusharyaiam/krikbuzz>.
 2. Either `vercel login` and deploy `apps/web/dist` for a frontend-only host, or deploy the API bundle on a persistent host that serves the web build.
 3. Set `DATABASE_URL`, `JWT_SECRET`, and admin credentials on the API host; enable `REDIS_URL` if scaling out.
 4. Run `BASE_URL=<deployed-url> pnpm smoke` and `pnpm smoke:50` against the deployment.
@@ -330,17 +338,17 @@ No public live URL has been deployed yet.
 
 ## Memory and context tooling
 
-**Graphify** (`graphify` / `graphify-mcp`, version 0.9.128) is installed and its graph is committed in `graphify-out/` (`graph.json`, `GRAPH_REPORT.md`, `graph.html`, `manifest.json`): 699 nodes, 1668 edges, 33 communities, 95% extracted. Use the graph before grepping for architecture questions. Open `graphify-out/graph.html` for the interactive view, or read `GRAPH_REPORT.md`; god nodes include `Store`, `buildApp()`, `Ball`, `AppContext`, `MatchState`, `Hub`, `MatchSocket`, `LlmClient`, `Simulator`, and `InningsSummary`.
+**Graphify** (`graphify` / `graphify-mcp`, version 0.9.128) is installed and its graph is committed in `graphify-out/` (tracked: `graph.json`, `GRAPH_REPORT.md`, `graph.html`, `manifest.json`; the cache directory is gitignored): 699 nodes, 1668 edges, 33 communities, 95% extracted and 5% inferred. Use the graph before grepping for architecture questions. Open `graphify-out/graph.html` for the interactive view, or read `GRAPH_REPORT.md`; god nodes include `Store`, `buildApp()`, `Ball`, `AppContext`, `MatchState`, `Hub`, `MatchSocket`, `LlmClient`, `Simulator`, and `InningsSummary`.
 
 ```bash
 graphify query "How does a ball flow from the simulator to WebSocket fans?"
 graphify explain "Hub"
 graphify path "Simulator" "Store"
-graphify update .                      # incremental re-extract after code changes
-graphify cluster-only . --no-label     # refresh report/HTML without an LLM
+graphify update .                      # incremental; docs/config-only edits report no topology changes
+graphify cluster-only . --no-label     # regenerate report/HTML without an LLM
 ```
 
-**Headroom** (`headroom-ai` 0.46.0, installed with `uv tool install --python 3.13 headroom-ai`, binary `headroom`) stores durable project memories. Six memories are seeded in `memory/krikbuzz-memories.json` and imported into the gitignored `.headroom/memory.db` as well as `~/.headroom/memory.db`.
+**Headroom** (`headroom-ai` 0.46.0, installed with `uv tool install --python 3.13 headroom-ai`, binary `headroom`) stores durable project memories. Six memories are seeded in the tracked `memory/krikbuzz-memories.json` and imported into the gitignored `.headroom/memory.db` as well as `~/.headroom/memory.db`; `headroom memory stats` reports 6 USER-scope memories.
 
 ```bash
 headroom memory import memory/krikbuzz-memories.json --force --db-path .headroom/memory.db
@@ -349,7 +357,7 @@ headroom memory list --db-path .headroom/memory.db
 headroom memory stats
 ```
 
-`headroom proxy` (context compression proxy) and `headroom mcp` (retrieve/compress MCP server) are available but are not wired into the application runtime. `AGENTS.md` is the companion document describing the agent workflow, including when to refresh the graph and re-import memories.
+`headroom proxy` (context compression proxy) and `headroom mcp` (retrieve/compress MCP server) are available but are not wired into the application runtime. `AGENTS.md` is the repo-root companion agent workflow document tracked in this commit: it covers graph-first navigation, Headroom memory import/refresh commands, repository conventions, and deployment blockers.
 
 ## Engineering walkthrough answers
 
@@ -377,7 +385,7 @@ Mitigations, in order: (1) separate WebSocket gateway fleet behind sticky L4 loa
 - The Redis pub/sub path (G1) is implemented but was not runtime-tested here: no `redis-server` is available.
 - No LLM API keys are configured, so deterministic template mode is the verified path. Provider adapters exist but were not live-tested.
 - PGlite is single-connection and serialises operations through a queue, which makes the API test suite slower than a pooled database run; it keeps tests self-contained.
-- Vercel deployment is blocked by missing login credentials and by the API's long-lived WebSocket/simulator design; no public URL exists yet.
+- Vercel deployment is blocked by missing login credentials and by the API's long-lived WebSocket/simulator design; no public live deployment exists yet even though the source repository is public on GitHub.
 - In this sandbox the system resolver could not resolve the Neon hostname directly. DNS-over-HTTPS resolved the address and a `pg` query to Neon succeeded with a `NODE_OPTIONS` DNS preload; no DNS workaround is included in application code and normal deployments should not need one.
 - The application is a coding-challenge demo, not production hardened: the chat rate limiter is in-process, secrets are development defaults unless overridden, and horizontal scaling requires the topology described above.
 

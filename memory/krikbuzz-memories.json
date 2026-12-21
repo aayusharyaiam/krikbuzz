@@ -1,0 +1,162 @@
+[
+  {
+    "id": "kb-mem-architecture",
+    "content": "Krikbuzz Live is a pnpm monorepo: packages/shared (types + cricket rules), apps/api (Fastify + ws + simulator + AI), apps/web (React 19 + Vite PWA). Storage uses PostgreSQL via pg when DATABASE_URL is set (Neon hosted) or embedded PGlite at PGLITE_PATH for zero-setup local dev/tests.",
+    "user_id": "krikbuzz",
+    "importance": 0.95,
+    "entity_refs": [
+      "apps/api/src/db/database.ts",
+      "apps/api/src/db/store.ts",
+      "apps/api/src/app.ts"
+    ],
+    "metadata": {
+      "kind": "architecture"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-realtime",
+    "content": "Every ball gets a monotonically increasing seq. The engine commits the ball, broadcasts {type:'ball', seq,...} to the in-memory Hub (optional Redis pub/sub bus), then async commentary runs off the critical path. WebSocket /ws?matchId=&since= replays missed balls from the store in order before live events.",
+    "user_id": "krikbuzz",
+    "importance": 0.9,
+    "entity_refs": [
+      "apps/api/src/game/engine.ts",
+      "apps/api/src/realtime/ws.ts",
+      "apps/api/src/game/simulator.ts"
+    ],
+    "metadata": {
+      "kind": "realtime"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-ai-grounding",
+    "content": "AI commentary, 'Ask the match', moderation and innings summaries use an optional LLM provider (groq/openrouter/gemini) but always fall back to deterministic grounded templates. Ask answers are built from stored facts only; numbersAreGrounded guards LLM output against inventing stats and unanswerable questions return a refusal.",
+    "user_id": "krikbuzz",
+    "importance": 0.95,
+    "entity_refs": [
+      "apps/api/src/ai/ask.ts",
+      "apps/api/src/ai/commentary.ts",
+      "apps/api/src/ai/summary.ts",
+      "apps/api/src/ai/llm.ts"
+    ],
+    "metadata": {
+      "kind": "ai"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-commands",
+    "content": "Run locally with `pnpm install`, `pnpm dev` (API :4000, web :5173) or `pnpm build && pnpm start`. Tests: `pnpm test` (shared 11, API 49 on PGlite, web 21). Smoke: `BASE_URL=http://localhost:4000 pnpm smoke`; fan-out: `pnpm smoke:50`. Admin login: admin@krikbuzz.dev / admin12345.",
+    "user_id": "krikbuzz",
+    "importance": 0.85,
+    "entity_refs": [
+      "package.json",
+      "scripts/smoke.mjs",
+      "scripts/fanout-50.mjs"
+    ],
+    "metadata": {
+      "kind": "workflow"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-env-blockers",
+    "content": "Neon project royal-band-29244294 (krikbuzz, aws-us-east-1) is provisioned and DATABASE_URL lives only in gitignored .env. The sandbox DNS resolver cannot resolve Neon hosts directly (systemd-resolved/NetworkManager DNS), though DNS-over-HTTPS resolves them and TCP 5432 is reachable; tests use PGlite. Vercel CLI is not authenticated, and the API needs a persistent process for WebSockets + in-process simulator, so Vercel serverless cannot host the API unchanged.",
+    "user_id": "krikbuzz",
+    "importance": 0.8,
+    "entity_refs": [
+      ".env.example",
+      "apps/api/src/index.ts"
+    ],
+    "metadata": {
+      "kind": "deployment"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-graphify",
+    "content": "Graphify knowledge graph lives in graphify-out/ (graph.json, GRAPH_REPORT.md, graph.html) and is refreshed with `graphify update .` then `graphify cluster-only . --no-label`. Query with `graphify query \"...\"`, `graphify explain <node>`, `graphify path A B`. Memory seed for Headroom lives in memory/krikbuzz-memories.json and imports into .headroom/memory.db.",
+    "user_id": "krikbuzz",
+    "importance": 0.75,
+    "entity_refs": [
+      "graphify-out/GRAPH_REPORT.md"
+    ],
+    "metadata": {
+      "kind": "tooling"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-21T06:20:25.647553",
+    "valid_from": "2026-12-21T06:20:25.647553",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  }
+]
