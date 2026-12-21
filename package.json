@@ -1,0 +1,25 @@
+{
+  "name": "krikbuzz",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Krikbuzz Live — a real-time cricket match centre with AI commentary, predictions, chat and grounded Q&A.",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"./apps/*\" dev",
+    "dev:api": "pnpm --filter @krikbuzz/api dev",
+    "dev:web": "pnpm --filter @krikbuzz/web dev",
+    "build": "pnpm -r build",
+    "start": "pnpm --filter @krikbuzz/api start",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck",
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:50": "node scripts/fanout-50.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

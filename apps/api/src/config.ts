@@ -1,0 +1,63 @@
+import fs from "node:fs";
+import path from "node:path";
+
+/** apps/api — works from both src/ (tsx) and dist/ (bundled). */
+const packageRoot = path.resolve(import.meta.dirname, "..");
+
+// Load apps/api/.env when present, without adding a dotenv dependency.
+for (const candidate of [path.join(packageRoot, ".env"), path.join(packageRoot, "../../.env")]) {
+  try {
+    if (fs.existsSync(candidate)) {
+      process.loadEnvFile(candidate);
+      break;
+    }
+  } catch {
+    // A malformed .env should not stop the server; defaults still apply.
+  }
+}
+
+const num = (value: string | undefined, fallback: number): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const bool = (value: string | undefined, fallback: boolean): boolean => {
+  if (value === undefined || value === "") return fallback;
+  return !["off", "false", "0", "no"].includes(value.toLowerCase());
+};
+
+export const config = {
+  env: process.env.NODE_ENV ?? "development",
+  port: num(process.env.PORT, 4000),
+  host: process.env.HOST ?? "0.0.0.0",
+  dbPath: process.env.DB_PATH?.trim() || path.join(packageRoot, "data", "krikbuzz.db"),
+  jwtSecret: process.env.JWT_SECRET ?? "krikbuzz-dev-secret-change-me",
+  jwtTtlSeconds: num(process.env.JWT_TTL_SECONDS, 60 * 60 * 24 * 7),
+  admin: {
+    email: (process.env.ADMIN_EMAIL ?? "admin@krikbuzz.dev").trim().toLowerCase(),
+    password: process.env.ADMIN_PASSWORD ?? "admin12345",
+    name: process.env.ADMIN_NAME ?? "Match Admin",
+  },
+  simulator: bool(process.env.SIMULATOR, true),
+  ballIntervalMs: Math.max(500, num(process.env.BALL_INTERVAL_MS, 2000)),
+  redisUrl: process.env.REDIS_URL?.trim() ?? "",
+  corsOrigin: process.env.CORS_ORIGIN ?? "*",
+  webDist: process.env.WEB_DIST?.trim() || path.resolve(packageRoot, "../web/dist"),
+  llm: {
+    provider: process.env.LLM_PROVIDER?.trim().toLowerCase() ?? "",
+    model: process.env.LLM_MODEL?.trim() ?? "",
+    timeoutMs: num(process.env.LLM_TIMEOUT_MS, 4500),
+    groqKey: process.env.GROQ_API_KEY?.trim() ?? "",
+    openrouterKey: process.env.OPENROUTER_API_KEY?.trim() ?? "",
+    geminiKey: process.env.GEMINI_API_KEY?.trim() ?? "",
+    openaiKey: process.env.OPENAI_API_KEY?.trim() ?? "",
+    openaiBaseUrl: process.env.OPENAI_BASE_URL?.trim() ?? "",
+  },
+  chat: {
+    maxMessages: 5,
+    windowMs: 10_000,
+  },
+  demoMatchId: "demo",
+} as const;
+
+export type AppConfig = typeof config;
