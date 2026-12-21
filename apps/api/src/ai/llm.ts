@@ -22,10 +22,11 @@ interface ResolvedProvider {
 }
 
 const DEFAULTS: Record<Provider, { model: string; baseUrl: string }> = {
-  groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1" },
-  openrouter: { model: "google/gemini-2.0-flash-001", baseUrl: "https://openrouter.ai/api/v1" },
+  // Free-tier current model IDs (verified Dec 2026). Override with LLM_MODEL.
+  groq: { model: "openai/gpt-oss-20b", baseUrl: "https://api.groq.com/openai/v1" },
+  openrouter: { model: "google/gemma-4-31b-it:free", baseUrl: "https://openrouter.ai/api/v1" },
   openai: { model: "gpt-4o-mini", baseUrl: "https://api.openai.com/v1" },
-  gemini: { model: "gemini-2.0-flash", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  gemini: { model: "gemini-3.5-flash-lite", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
 };
 
 function resolveProvider(cfg: AppConfig["llm"]): ResolvedProvider | null {

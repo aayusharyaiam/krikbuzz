@@ -95,13 +95,13 @@ All values are optional and parsed in `apps/api/src/config.ts`.
 | `SIMULATOR` | `on` | Start the background demo simulator; set to `off`, `false`, `0`, or `no` to disable. |
 | `BALL_INTERVAL_MS` | `2000` | Interval between simulated balls; clamped to a minimum of 500 ms. |
 | `REDIS_URL` | empty | Optional Redis pub/sub URL for multi-instance WebSocket fan-out. |
-| `LLM_PROVIDER` | empty | `groq`, `openrouter`, or `gemini`; `openai` is also supported in config. With no key, template mode is used. |
+| `LLM_PROVIDER` | empty | `groq`, `openrouter`, `gemini`, or `openai` for an OpenAI-compatible endpoint (for example Mistral); `.env.example` includes free-tier examples. With no key, template mode is used. |
 | `GROQ_API_KEY` | empty | Groq API key. |
 | `OPENROUTER_API_KEY` | empty | OpenRouter API key. |
 | `GEMINI_API_KEY` | empty | Gemini API key. |
-| `LLM_MODEL` | empty | Model override; provider-specific defaults are used when empty. |
+| `LLM_MODEL` | empty | Model override; defaults are `openai/gpt-oss-20b` (Groq), `google/gemma-4-31b-it:free` (OpenRouter), `gemini-3.5-flash-lite` (Gemini), and `gpt-4o-mini` (OpenAI-compatible). |
 | `LLM_TIMEOUT_MS` | `4500` | Per-request LLM timeout (config only; not listed in `.env.example`). |
-| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | Optional OpenAI-compatible provider and base URL (config only). |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | empty | API key and base URL for an OpenAI-compatible endpoint with `LLM_PROVIDER=openai` (for example Mistral); documented in `.env.example`. |
 | `CORS_ORIGIN` | `*` | Allowed CORS origin, or a comma-separated list. |
 | `WEB_DIST` | `apps/web/dist` | Directory of the built web client served by the API. |
 
@@ -280,7 +280,9 @@ The server sends a ping every 30 s and terminates a socket that misses a pong. A
 
 ## AI design
 
-**Providers.** `LLM_PROVIDER` selects Groq, OpenRouter, or Gemini; OpenAI-compatible endpoints are also supported in config. Defaults are `llama-3.3-70b-versatile` (Groq), `google/gemini-2.0-flash-001` (OpenRouter), and `gemini-2.0-flash` (Gemini), overridable with `LLM_MODEL`. Without a key, `createLlm()` returns a disabled client and all features use deterministic templates. Provider calls are bounded by `LLM_TIMEOUT_MS` and failures fall back rather than failing the request.
+**Providers.** `LLM_PROVIDER` selects `groq`, `openrouter`, `gemini`, or `openai` for any OpenAI-compatible endpoint (for example Mistral with `OPENAI_BASE_URL`). Current free-tier default models are `openai/gpt-oss-20b` (Groq), `google/gemma-4-31b-it:free` (OpenRouter), and `gemini-3.5-flash-lite` (Gemini); `openai` defaults to `gpt-4o-mini`. Override any of them with `LLM_MODEL`. Without a key, `createLlm()` returns a disabled client and all features use deterministic templates. Provider calls are bounded by `LLM_TIMEOUT_MS`.
+
+Free-tier quotas are small next to a ball every 2 s (about 43,200 balls/day). `.env.example` recommends Groq (30 requests/min, 1,000 requests/day, no card) and Gemini (free tier with per-model limits in AI Studio). Calls that are rate-limited or fail fall back to deterministic grounded templates, so the app keeps working; live provider calls were not tested in this environment.
 
 **Commentary.** One line per ball, generated after the ball has been committed and broadcast. The queue allows concurrency 2 and at most 40 pending items; when the model is behind, a template line is emitted instead. Model text is accepted only if it is one line, within length limits, and every number appears in the ball facts; otherwise `templateCommentary()` produces a grounded one-liner. The text is persisted on the ball and published as a `commentary` event.
 
