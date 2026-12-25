@@ -65,6 +65,7 @@ function ball(seq: number, overrides: Partial<Ball> = {}): Ball {
     dismissed: null,
     score: { runs: seq, wickets: 0, overs: "0.1", legalBalls: seq, runRate: 6 },
     commentary: null,
+    commentarySource: null,
     createdAt: "2026-12-21T00:00:00.000Z",
     ...overrides,
   };
@@ -215,6 +216,21 @@ describe("MatchSocket", () => {
     sockets[1]!.deliver({ type: "ball", ...ball(9) });
     expect(messages.filter((m) => m.type === "ball").map((m) => (m as Ball).seq)).toEqual([6, 7, 8, 9]);
     expect(client.currentSeq).toBe(9);
+  });
+
+  it("accepts the oldest ball the server still has after a very long absence", () => {
+    const { client, sockets, messages } = harness(50);
+    client.start();
+    sockets[0]!.open();
+    sockets[0]!.deliver({ type: "hello", matchId: "demo", seq: 2000, state: {} });
+    sockets[0]!.deliver({ type: "ball", ...ball(1996) });
+    sockets[0]!.deliver({ type: "ball", ...ball(1997) });
+    expect(sockets).toHaveLength(1);
+    expect(messages.filter((message) => message.type === "ball")).toHaveLength(2);
+    // A later hole is still repaired.
+    sockets[0]!.deliver({ type: "ball", ...ball(1999) });
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1]!.url).toContain("since=1997");
   });
 
   it("reconnects immediately when it detects a sequence gap", () => {

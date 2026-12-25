@@ -9,6 +9,8 @@ import pg from "pg";
  * development and the test suite, so no database server is required there).
  */
 const SCHEMA = `
+-- Instances that boot together take turns; concurrent DDL can otherwise fail.
+SELECT pg_advisory_xact_lock(720431);
 CREATE TABLE IF NOT EXISTS users (
   id            TEXT PRIMARY KEY,
   email         TEXT NOT NULL UNIQUE,
@@ -114,6 +116,25 @@ CREATE TABLE IF NOT EXISTS innings_summaries (
   summary    TEXT NOT NULL,
   highlights TEXT NOT NULL,
   created_at TEXT NOT NULL
+);
+
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS previous_result TEXT;
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint   TEXT PRIMARY KEY,
+  match_id   TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+  p256dh     TEXT NOT NULL,
+  auth       TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_match ON push_subscriptions(match_id);
+
+-- Time-bound ownership of singleton jobs (the demo simulator) across instances.
+CREATE TABLE IF NOT EXISTS leases (
+  name       TEXT PRIMARY KEY,
+  holder     TEXT NOT NULL,
+  expires_at BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS meta (

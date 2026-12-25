@@ -7,13 +7,14 @@ import {
 import type {
   Ball,
   ChatMessage,
+  InningsCard,
   InningsSummary,
   LeaderboardEntry,
   MatchState,
   Prediction,
   WsMessage,
 } from "@krikbuzz/shared";
-import { api, ApiError, type BattingStat, type BowlingStat, type MatchBundle } from "../lib/api";
+import { api, ApiError, type MatchBundle } from "../lib/api";
 import {
   appendChat,
   applyCommentary,
@@ -23,6 +24,8 @@ import {
   defaultSocketUrl,
   type ConnectionStatus,
 } from "../lib/ws";
+import { stateAfterBall } from "../lib/format";
+import { applyBallToCards } from "../lib/scorecard";
 import { loadScorecard, saveScorecard } from "../lib/storage";
 
 export interface MyPredictionResult {
@@ -41,7 +44,7 @@ export interface MatchView {
   leaderboard: LeaderboardEntry[];
   summaries: InningsSummary[];
   myPredictions: Prediction[];
-  scorecard: { batting: BattingStat[]; bowling: BowlingStat[] } | null;
+  scorecard: InningsCard[];
   loading: boolean;
   /** Fatal load error (no cached scorecard to fall back to). */
   error: string | null;
@@ -60,7 +63,7 @@ const EMPTY: MatchView = {
   leaderboard: [],
   summaries: [],
   myPredictions: [],
-  scorecard: null,
+  scorecard: [],
   loading: true,
   error: null,
   offline: false,
@@ -77,7 +80,7 @@ function bundleToView(bundle: MatchBundle): Partial<MatchView> {
     balls: bundle.recentBalls.filter((ball) => ball.cycle === currentCycle),
     chat: bundle.chat,
     leaderboard: bundle.leaderboard,
-    summaries: bundle.summaries.filter((summary) => summary.cycle === currentCycle),
+    summaries: bundle.summaries,
     myPredictions: bundle.myPredictions,
     scorecard: bundle.scorecard,
     loading: false,
@@ -106,12 +109,17 @@ export function useMatch(matchId: string, token: string | null, userId: string |
 
   useEffect(() => {
     // Reset when switching matches / accounts.
-    viewRef.current = { ...EMPTY };
-    setView({ ...EMPTY });
+    // An automatic retry keeps an error on screen instead of flashing the skeleton.
+    const initial = { ...EMPTY, error: retryKey > 0 ? viewRef.current.error : null };
+    initial.loading = initial.error === null;
+    viewRef.current = initial;
+    setView(initial);
 
     let disposed = false;
     let socket: MatchSocket | null = null;
-    let currentToken = token;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const retryNow = () => setRetryKey((key) => key + 1);
+    const currentToken = token;
 
     const cached = loadScorecard(matchId);
     if (cached) {
@@ -122,6 +130,7 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         chat: cached.chat,
         leaderboard: cached.leaderboard,
         summaries: cached.summaries,
+        scorecard: cached.scorecard,
         savedAt: cached.savedAt,
         offline: true,
         loading: true,
@@ -137,6 +146,7 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         leaderboard: snapshot.leaderboard,
         chat: snapshot.chat,
         summaries: snapshot.summaries,
+        scorecard: snapshot.scorecard,
       });
     };
 
@@ -148,9 +158,23 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         update((prev) => {
           const base = bundleToView(bundle);
           const sameCycle = prev.state?.cycle === bundle.state.cycle;
+          // Live balls overtook this snapshot; keep them and take the rest.
+          const stale = sameCycle && (prev.state?.lastSeq ?? 0) > bundle.state.lastSeq;
           return {
             ...prev,
             ...base,
+            ...(stale && prev.state
+              ? {
+                  state: {
+                    ...prev.state,
+                    innings:
+                      [prev.state.innings, bundle.state.innings].find(
+                        (innings) => innings?.innings === prev.state?.currentInnings,
+                      ) ?? prev.state.innings,
+                  },
+                  scorecard: prev.scorecard,
+                }
+              : {}),
             balls: sameCycle ? mergeBalls(prev.balls, base.balls ?? []).filter((ball) => ball.cycle === bundle.state.cycle) : (base.balls ?? []),
             status: prev.status,
             latestBall: sameCycle ? prev.latestBall : null,
@@ -174,7 +198,7 @@ export function useMatch(matchId: string, token: string | null, userId: string |
       }
     };
 
-    const applyBall = (ball: Ball) => {
+    const applyBall = (ball: Ball, batting?: MatchState["batting"]) => {
       update((prev) => {
         const state = prev.state;
         if (!state) return prev;
@@ -182,58 +206,25 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         // A late ball from an older demo cycle: ignore it.
         if (ball.cycle < state.cycle) return prev;
 
-        // The client missed a cycle reset while offline. Adopt the new cycle
-        // immediately, then let sync() fill in the authoritative snapshot.
-        if (ball.cycle > state.cycle) {
-          const adopted: MatchState = {
-            ...state,
-            cycle: ball.cycle,
-            status: "live",
-            currentInnings: ball.innings,
-            currentOver: ball.over,
-            result: null,
-            lastSeq: ball.seq,
-            score: ball.score,
-            // Teams/target are refreshed by sync() right after.
-            innings: null,
-          };
-          return {
-            ...prev,
-            state: adopted,
-            balls: [ball],
-            latestBall: ball,
-            summaries: [],
-            myPredictions: [],
-            myResult: null,
-          };
-        }
+        // A snapshot already counted this ball; it only fills the feed.
+        if (ball.seq <= state.lastSeq) return { ...prev, balls: upsertBall(prev.balls, ball) };
 
-        const overComplete = ball.legal && ball.ballInOver === 6;
-        const inningsChanged = ball.innings !== state.currentInnings;
-        const nextState: MatchState = {
-          ...state,
-          lastSeq: ball.seq,
-          score: ball.score,
-          currentInnings: ball.innings,
-          currentOver: overComplete && !inningsChanged ? ball.over + 1 : ball.over,
-          innings: state.innings
-            ? {
-                ...state.innings,
-                innings: ball.innings,
-                runs: ball.score.runs,
-                wickets: ball.score.wickets,
-                legalBalls: ball.score.legalBalls,
-                overs: ball.score.overs,
-                runRate: ball.score.runRate,
-              }
-            : state.innings,
-        };
-
+        const newCycle = ball.cycle > state.cycle;
+        const base: MatchState = newCycle
+          ? // We missed the restart while offline. Adopt the new match now and
+            // let sync() fill in teams and target.
+            { ...state, cycle: ball.cycle, status: "live", result: null, innings: null }
+          : state;
+        const battingTeam = ball.innings === 1 ? state.teamA : state.teamB;
         return {
           ...prev,
-          state: nextState,
-          balls: upsertBall(prev.balls, ball),
+          state: stateAfterBall(base, ball, batting),
+          balls: newCycle ? [ball] : upsertBall(prev.balls, ball),
+          scorecard: applyBallToCards(newCycle ? [] : prev.scorecard, ball, battingTeam),
           latestBall: ball,
+          ...(newCycle
+            ? { myPredictions: prev.myPredictions.filter((item) => item.cycle >= ball.cycle), myResult: null }
+            : {}),
         };
       });
       persist();
@@ -243,13 +234,19 @@ export function useMatch(matchId: string, token: string | null, userId: string |
       if (disposed) return;
       switch (message.type) {
         case "hello": {
-          update((prev) => ({ ...prev, state: message.state, offline: false }));
+          // Balls we missed follow this message. Until they are applied, keep our
+          // own seq so each one is still added to the scorecard.
+          update((prev) => ({
+            ...prev,
+            state: prev.state ? { ...prev.state, lastSeq: Math.min(prev.state.lastSeq, message.seq) } : message.state,
+            offline: false,
+          }));
           break;
         }
         case "ball": {
-          const ball = message as unknown as Ball;
+          const { type: _type, batting, ...ball } = message;
           const before = viewRef.current;
-          applyBall(ball);
+          applyBall(ball, batting);
           // Cycle rollover or an innings change: fetch the authoritative state.
           if (before.state && (ball.cycle > before.state.cycle || ball.innings !== before.state.currentInnings)) {
             void sync();
@@ -259,10 +256,10 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         case "commentary": {
           update((prev) => ({
             ...prev,
-            balls: applyCommentary(prev.balls, message.seq, message.text),
+            balls: applyCommentary(prev.balls, message.seq, message.text, message.source),
             latestBall:
               prev.latestBall && prev.latestBall.seq === message.seq
-                ? { ...prev.latestBall, commentary: message.text }
+                ? { ...prev.latestBall, commentary: message.text, commentarySource: message.source }
                 : prev.latestBall,
           }));
           persist();
@@ -291,10 +288,9 @@ export function useMatch(matchId: string, token: string | null, userId: string |
               },
             }));
           }
-          if (userId && message.results.length > 0) {
-            void refreshPredictions();
-            void sync();
-          }
+          // Only fans who predicted refetch. If everyone did, each over would
+          // end with the whole crowd hitting the API at once.
+          if (mine) void refreshPredictions();
           break;
         }
         case "innings_summary": {
@@ -305,7 +301,7 @@ export function useMatch(matchId: string, token: string | null, userId: string |
             if (exists) return prev;
             return {
               ...prev,
-              summaries: [...prev.summaries, message.summary].sort((a, b) => a.innings - b.innings),
+              summaries: [...prev.summaries, message.summary].sort((a, b) => a.cycle - b.cycle || a.innings - b.innings),
             };
           });
           persist();
@@ -315,7 +311,7 @@ export function useMatch(matchId: string, token: string | null, userId: string |
           const previous = viewRef.current.state;
           update((prev) => ({
             ...prev,
-            state: message.state,
+            state: { ...message.state, lastSeq: prev.state?.lastSeq ?? message.state.lastSeq },
             offline: false,
           }));
           const changed =
@@ -332,10 +328,8 @@ export function useMatch(matchId: string, token: string | null, userId: string |
             state: message.state,
             balls: [],
             latestBall: null,
-            summaries: [],
-            myPredictions: [],
-            myResult: null,
-            scorecard: null,
+            myPredictions: prev.myPredictions.filter((item) => item.cycle >= message.cycle),
+            scorecard: [],
             offline: false,
           }));
           persist();
@@ -359,7 +353,6 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         }));
         persist();
 
-        let wasReconnect = false;
         socket = new MatchSocket({
           url: defaultSocketUrl(),
           matchId,
@@ -372,8 +365,6 @@ export function useMatch(matchId: string, token: string | null, userId: string |
           onReconnect: () => {
             // Balls are replayed by the socket; chat, leaderboard and
             // predictions are not, so pull a fresh snapshot on every reconnect.
-            if (wasReconnect) void sync();
-            wasReconnect = true;
             void sync();
           },
         });
@@ -382,6 +373,11 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         if (disposed) return;
         const message =
           error instanceof ApiError ? error.message : "Something went wrong while loading the match.";
+        // Try again by ourselves; a fan should not have to notice and press a button.
+        if (!(error instanceof ApiError && error.status === 404)) {
+          retryTimer = setTimeout(() => setRetryKey((key) => key + 1), 5000);
+          window.addEventListener("online", retryNow, { once: true });
+        }
         update((prev) => {
           if (prev.state) {
             // Cached offline scorecard is available.
@@ -396,6 +392,8 @@ export function useMatch(matchId: string, token: string | null, userId: string |
 
     return () => {
       disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener("online", retryNow);
       socket?.stop();
     };
   }, [matchId, token, userId, retryKey, update]);
@@ -410,7 +408,8 @@ export function useMatch(matchId: string, token: string | null, userId: string |
         .state(matchId, token)
         .then((bundle) => {
           update((prev) => {
-            if (!prev.state || prev.state.cycle !== bundle.state.cycle) return prev;
+            // Balls that arrived while this was loading are newer than the snapshot.
+            if (!prev.state || prev.state.lastSeq > bundle.state.lastSeq) return prev;
             return {
               ...prev,
               state: bundle.state,
@@ -435,11 +434,11 @@ export function useMatch(matchId: string, token: string | null, userId: string |
     (prediction: Prediction) => {
       update((prev) => {
         const others = prev.myPredictions.filter(
-          (item) => !(item.innings === prediction.innings && item.over === prediction.over),
+          (item) => !(item.cycle === prediction.cycle && item.innings === prediction.innings && item.over === prediction.over),
         );
         return {
           ...prev,
-          myPredictions: [...others, prediction].sort((a, b) => a.over - b.over),
+          myPredictions: [...others, prediction].sort((a, b) => a.cycle - b.cycle || a.innings - b.innings || a.over - b.over),
         };
       });
     },

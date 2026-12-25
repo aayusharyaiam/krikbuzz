@@ -25,7 +25,7 @@ export function registerChatRoutes(app: FastifyInstance, ctx: AppContext): void 
 
   app.post(
     "/api/matches/:id/chat",
-    { preHandler: guards.requireAuth, schema: chatSchema },
+    { onRequest: guards.requireAuth, schema: chatSchema },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const { text: rawText } = request.body as { text: string };
@@ -42,7 +42,7 @@ export function registerChatRoutes(app: FastifyInstance, ctx: AppContext): void 
       }
 
       // 5 messages per 10 seconds per fan per match.
-      const limit = chatLimiter.check(`${id}:${user.id}`);
+      const limit = await chatLimiter.check(`${id}:${user.id}`);
       if (!limit.allowed) {
         reply.header("Retry-After", String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))));
         return reply.code(429).send({

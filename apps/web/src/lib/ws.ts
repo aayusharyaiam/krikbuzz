@@ -1,4 +1,4 @@
-import type { WsMessage } from "@krikbuzz/shared";
+import type { CommentarySource, WsMessage } from "@krikbuzz/shared";
 
 export type ConnectionStatus = "connecting" | "live" | "reconnecting" | "offline" | "closed";
 
@@ -153,6 +153,7 @@ export class MatchSocket {
       return;
     }
     this.socket = socket;
+    let firstBall = false;
     this.setStatus(this.hasConnectedOnce ? "reconnecting" : "connecting");
 
     socket.onopen = () => {
@@ -173,11 +174,21 @@ export class MatchSocket {
       }
       if (!message || typeof message !== "object" || typeof message.type !== "string") return;
 
+      // The server is behind us: its database was reset. Follow it from here.
+      if (message.type === "hello") {
+        if (message.seq < this.lastSeq) this.lastSeq = message.seq;
+        firstBall = true;
+      }
+
       if (message.type === "ball") {
         // Duplicate or stale (e.g. replay overlapping a live ball): ignore.
         if (message.seq <= this.lastSeq) return;
-        // Hole in the sequence: ask the server to replay from our last seq.
-        if (this.lastSeq > 0 && message.seq > this.lastSeq + 1) {
+        // Hole in the sequence: ask the server to replay from our last seq. A
+        // hole right after connecting is different. The server just replayed
+        // all it has, so older balls are gone and asking again cannot help.
+        const oldestKept = firstBall;
+        firstBall = false;
+        if (!oldestKept && this.lastSeq > 0 && message.seq > this.lastSeq + 1) {
           this.reconnectNow();
           return;
         }
@@ -226,16 +237,17 @@ export function upsertBall(feed: readonly import("@krikbuzz/shared").Ball[], bal
 }
 
 /** Apply the final commentary text to the matching ball (or ignore if not loaded). */
-export function applyCommentary<T extends { seq: number; commentary: string | null }>(
+export function applyCommentary<T extends { seq: number; commentary: string | null; commentarySource?: CommentarySource | null }>(
   feed: readonly T[],
   seq: number,
   text: string,
+  source: CommentarySource = "template",
 ): T[] {
   let changed = false;
   const next = feed.map((item) => {
     if (item.seq !== seq) return item;
     changed = true;
-    return { ...item, commentary: text };
+    return { ...item, commentary: text, commentarySource: source };
   });
   return changed ? next : (feed as T[]);
 }

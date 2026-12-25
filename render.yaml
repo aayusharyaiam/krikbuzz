@@ -55,10 +55,10 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      # Routine commentary/summary calls are rationed so interactive Ask and
-      # chat moderation keep working inside free quotas. 120000 = 2 minutes.
-      - key: LLM_BACKGROUND_INTERVAL_MS
-        value: "120000"
+      # One commentary call per 10 s covers every ball since the last one, and
+      # only runs while someone is watching.
+      - key: LLM_COMMENTARY_INTERVAL_MS
+        value: "10000"
 
       # Same origin for the bundled client; tighten if you add another origin.
       - key: CORS_ORIGIN

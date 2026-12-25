@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { templateCommentary } from "../src/ai/commentary.js";
-import { numbersAreGrounded } from "../src/ai/llm.js";
+import { numbersAreGrounded } from "../src/ai/grounding.js";
+import { RETAIN_BALL_CYCLES } from "../src/db/store.js";
 import type { BuiltApp } from "../src/app.js";
 import type { DeliveryInput } from "../src/game/engine.js";
 import { get, makeApp, waitFor } from "./helpers.js";
@@ -204,10 +205,10 @@ describe("simulator lifecycle", () => {
     const lastSeqInCycle2 = await store.maxSeq("demo");
     expect((await store.getMatch("demo"))?.cycle).toBe(2);
 
-    // Jump ahead to cycle 6: cycles 1 and 2 fall outside the five-cycle window.
-    for (let i = 0; i < 4; i += 1) await store.startNewCycle("demo");
-    const matchAt6 = (await store.getMatch("demo"))!;
-    expect(matchAt6.cycle).toBe(6);
+    // Jump ahead until cycle 1 falls out of the retention window but cycle 2 does not.
+    for (let i = 2; i < RETAIN_BALL_CYCLES + 1; i += 1) await store.startNewCycle("demo");
+    const latest = (await store.getMatch("demo"))!;
+    expect(latest.cycle).toBe(RETAIN_BALL_CYCLES + 1);
 
     const retained = await store.listBallsSince("demo", 0);
     expect(retained.every((ball) => ball.cycle >= 2 && ball.cycle <= 2)).toBe(true);
@@ -216,7 +217,7 @@ describe("simulator lifecycle", () => {
     // Numbering still rises: the next delivery continues after the retained max seq.
     const next = await simulator.step(1);
     expect(next.balls[0]!.seq).toBe(lastSeqInCycle2 + 1);
-    expect(next.balls[0]!.cycle).toBe(6);
+    expect(next.balls[0]!.cycle).toBe(RETAIN_BALL_CYCLES + 1);
 
     await built.close();
   });

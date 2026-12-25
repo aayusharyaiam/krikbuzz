@@ -8,9 +8,10 @@ import type { AppConfig } from "./config.js";
 import type { Store } from "./db/store.js";
 import type { Engine } from "./game/engine.js";
 import type { Simulator } from "./game/simulator.js";
+import type { PushService } from "./push/push.js";
 import type { Bus } from "./realtime/bus.js";
 import type { Hub } from "./realtime/hub.js";
-import type { SlidingWindowLimiter } from "./realtime/rate-limit.js";
+import type { RateLimiter } from "./realtime/rate-limit.js";
 
 export interface AppContext {
   config: AppConfig;
@@ -24,6 +25,7 @@ export interface AppContext {
   summaries: SummaryService;
   moderation: ModerationService;
   ask: AskService;
+  push: PushService;
   guards: ReturnType<typeof createGuards>;
-  chatLimiter: SlidingWindowLimiter;
+  chatLimiter: RateLimiter;
 }

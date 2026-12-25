@@ -1,8 +1,8 @@
-import type { Ball, ChatMessage, InningsSummary, LeaderboardEntry, MatchState } from "@krikbuzz/shared";
+import type { Ball, ChatMessage, InningsCard, InningsSummary, LeaderboardEntry, MatchState } from "@krikbuzz/shared";
 import type { MatchBundle } from "./api";
 
 const AUTH_KEY = "krikbuzz.auth.v1";
-const cacheKey = (matchId: string) => `krikbuzz.scorecard.v1.${matchId}`;
+const cacheKey = (matchId: string) => `krikbuzz.scorecard.v2.${matchId}`;
 
 export interface StoredAuth {
   token: string;
@@ -36,10 +36,11 @@ export interface CachedScorecard {
   leaderboard: LeaderboardEntry[];
   chat: ChatMessage[];
   summaries: InningsSummary[];
+  scorecard: InningsCard[];
   savedAt: string;
 }
 
-export function saveScorecard(matchId: string, bundle: Omit<MatchBundle, "myPredictions" | "scorecard" | "serverTime">): void {
+export function saveScorecard(matchId: string, bundle: Omit<MatchBundle, "myPredictions" | "serverTime">): void {
   try {
     const cached: CachedScorecard = {
       state: bundle.state,
@@ -47,6 +48,7 @@ export function saveScorecard(matchId: string, bundle: Omit<MatchBundle, "myPred
       leaderboard: bundle.leaderboard.slice(0, 20),
       chat: bundle.chat.slice(-30),
       summaries: bundle.summaries,
+      scorecard: bundle.scorecard,
       savedAt: new Date().toISOString(),
     };
     localStorage.setItem(cacheKey(matchId), JSON.stringify(cached));
@@ -60,7 +62,7 @@ export function loadScorecard(matchId: string): CachedScorecard | null {
     const raw = localStorage.getItem(cacheKey(matchId));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedScorecard;
-    if (!parsed || !parsed.state || !Array.isArray(parsed.recentBalls)) return null;
+    if (!parsed || !parsed.state || !Array.isArray(parsed.recentBalls) || !Array.isArray(parsed.scorecard)) return null;
     return parsed;
   } catch {
     return null;

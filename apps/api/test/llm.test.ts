@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/config.js";
 import {
-  BudgetedLlmClient,
   createLlm,
   FallbackLlmClient,
   HttpLlmClient,
@@ -22,7 +21,7 @@ function llmConfig(overrides: Partial<AppConfig["llm"]> = {}): AppConfig["llm"] 
     models: { groq: "", gemini: "", openrouter: "", openai: "" },
     timeoutMs: 500,
     cooldownMs: 60_000,
-    backgroundIntervalMs: 0,
+    commentaryIntervalMs: 0,
     groqKey: "",
     openrouterKey: "",
     geminiKey: "",
@@ -200,40 +199,24 @@ describe("LLM provider resolution and quota handling", () => {
     expect(calls).toBe(2);
   });
 
-  it("rations background calls while leaving interactive calls untouched", async () => {
-    let clock = 1_000_000;
-    const calls: Array<{ user: string; background?: boolean }> = [];
-    const inner: LlmClient = {
+  it("keeps background calls off the primary provider when there is another", async () => {
+    const calls: string[] = [];
+    const client = (provider: string): LlmClient => ({
       enabled: true,
-      provider: "fake",
-      model: "fake-1",
-      async complete(_system: string, user: string, options?: LlmOptions) {
-        calls.push({ user, background: options?.background });
-        return `reply:${user}`;
+      provider,
+      model: provider,
+      async complete() {
+        calls.push(provider);
+        return null;
       },
-    };
-    const budgeted = new BudgetedLlmClient(inner, 30_000, () => clock);
-
-    // First background call is allowed immediately.
-    expect(await budgeted.complete("s", "ball-1", { background: true })).toBe("reply:ball-1");
-    clock += 10_000;
-    // Second background call inside the interval is skipped (caller uses templates).
-    expect(await budgeted.complete("s", "ball-2", { background: true })).toBeNull();
-    // Interactive calls are never rationed.
-    expect(await budgeted.complete("s", "ask-1")).toBe("reply:ask-1");
-    expect(await budgeted.complete("s", "chat-1")).toBe("reply:chat-1");
-    expect(calls.map((call) => call.user)).toEqual(["ball-1", "ask-1", "chat-1"]);
-
-    clock += 20_001;
-    expect(await budgeted.complete("s", "ball-3", { background: true })).toBe("reply:ball-3");
-  });
-
-  it("wraps the provider chain in the background budget when configured", async () => {
-    const llm = createLlm(
-      llmConfig({ groqKey: "g", geminiKey: "m", backgroundIntervalMs: 120_000 }),
-    );
-    expect(llm).toBeInstanceOf(BudgetedLlmClient);
-    expect(llm.provider).toBe("groq+gemini");
+    });
+    const llm = new FallbackLlmClient([client("primary"), client("secondary")]);
+    await llm.complete("s", "u", { background: true });
+    expect(calls).toEqual(["secondary"]);
+    await llm.complete("s", "u");
+    expect(calls).toEqual(["secondary", "primary", "secondary"]);
+    await new FallbackLlmClient([client("only")]).complete("s", "u", { background: true });
+    expect(calls.at(-1)).toBe("only");
   });
 
   it("cools down a rate-limited provider, honours Retry-After, and retries after expiry", async () => {

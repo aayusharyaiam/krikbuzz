@@ -4,27 +4,13 @@ import type {
   Ball,
   Bucket,
   ChatMessage,
+  InningsCard,
   InningsSummary,
   LeaderboardEntry,
   MatchState,
   Prediction,
   PublicUser,
 } from "@krikbuzz/shared";
-
-export interface BattingStat {
-  name: string;
-  runs: number;
-  balls: number;
-  fours: number;
-  sixes: number;
-}
-
-export interface BowlingStat {
-  name: string;
-  legalBalls: number;
-  runs: number;
-  wickets: number;
-}
 
 export interface MatchBundle {
   state: MatchState;
@@ -33,7 +19,8 @@ export interface MatchBundle {
   chat: ChatMessage[];
   summaries: InningsSummary[];
   myPredictions: Prediction[];
-  scorecard: { batting: BattingStat[]; bowling: BowlingStat[] };
+  /** One card per innings that has started. */
+  scorecard: InningsCard[];
   serverTime: string;
 }
 
@@ -158,6 +145,18 @@ export const api = {
       method: "POST",
       body: { question },
     });
+  },
+  pushKey(): Promise<{ publicKey: string }> {
+    return apiFetch("/api/push/key");
+  },
+  pushSubscribe(matchId: string, subscription: PushSubscriptionJSON): Promise<unknown> {
+    return apiFetch(`/api/matches/${encodeURIComponent(matchId)}/push/subscribe`, {
+      method: "POST",
+      body: { endpoint: subscription.endpoint, keys: subscription.keys },
+    });
+  },
+  pushUnsubscribe(endpoint: string): Promise<unknown> {
+    return apiFetch("/api/push/unsubscribe", { method: "POST", body: { endpoint } });
   },
   simulate(matchId: string, token: string, count: number): Promise<{ generated: number; balls: Ball[] }> {
     return apiFetch(`/api/matches/${encodeURIComponent(matchId)}/simulate`, {

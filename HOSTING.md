@@ -29,7 +29,7 @@ Files added for this setup:
 | Database | **Supabase Free** (recommended for round-the-clock uptime) **or Neon Free** (already provisioned for this repo) | $0, no card | Any PostgreSQL connection string works via `DATABASE_URL`. The schema is created automatically at boot. |
 | CI/CD | GitHub Actions CI + Render auto-deploy on passing checks | $0 | Pushes and PRs run typecheck, tests, build and production smoke; Render deploys `master` only when CI is green. |
 | Keep-alive | GitHub Actions every 10 minutes + optional external 5-minute monitor | $0 | Render free sleeps a web service after 15 minutes without inbound traffic. |
-| AI | Groq + Gemini free tiers with ordered failover, plus grounded templates | $0 | Routine background calls are rationed; interactive Ask and chat moderation are never rationed. |
+| AI | Groq + Gemini free tiers with ordered failover, plus grounded templates | $0 | Commentary is batched and only runs while someone is watching; Ask and chat moderation come first. |
 
 Why not Vercel: the API is a long-lived Fastify server with a persistent
 WebSocket hub and an in-process simulator, which does not fit serverless
@@ -210,7 +210,7 @@ seeds the admin account (`CREATE TABLE IF NOT EXISTS` in
 | `BALL_INTERVAL_MS` | `2000` | Meets the "at least one ball every 3 seconds" rule. Do not raise above `3000` if you want to keep that guarantee. |
 | `LLM_PROVIDERS` | `groq,gemini` | Ordered failover chain; providers without keys are skipped. |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | *secret, optional* | Leave blank to use templates for AI features. |
-| `LLM_BACKGROUND_INTERVAL_MS` | `120000` | At most one background LLM call (commentary or summary) every 2 minutes so free quotas last for interactive features. `0` disables rationing. |
+| `LLM_COMMENTARY_INTERVAL_MS` | `10000` | Pause between commentary calls; each covers all balls since the last one. |
 | `CORS_ORIGIN` | `*` | The client is same-origin; tighten only if you add another origin. |
 
 ### Manual setup without the Blueprint
@@ -409,20 +409,18 @@ quota so every feature keeps working:
   "try again in …s", Gemini `retryDelay`, compound `x-ratelimit-reset-*`
   headers), or 60 seconds by default (`LLM_COOLDOWN_MS`). No failed request is
   retried in a tight loop.
-- **Background rationing.** Per-ball commentary and innings summaries are
-  background calls. With `LLM_BACKGROUND_INTERVAL_MS=120000`, at most one
-  background call is made every two minutes (about 720 a day) across the whole
-  process; the remaining balls get the instant grounded template line. Set
-  `15000` for a short demo with more AI commentary, or `0` to disable
-  rationing (not recommended on free quotas).
-- **Interactive calls are never rationed.** "Ask the match" rephrasing and
-  chat moderation always try the LLM chain first.
+- **Batched commentary.** One call covers every ball bowled since the last one,
+  every 10 seconds (`LLM_COMMENTARY_INTERVAL_MS`), and only while someone has
+  the match open. That is about 360 calls per hour watched. With two providers
+  it uses the second one, so the first stays free for fans.
+- **Interactive calls come first.** Chat moderation, Ask and innings summaries
+  use the primary provider. Ask rewords at most four answers a minute.
 - **Grounded fallback.** When every provider is unavailable or over quota:
   commentary and summaries use deterministic templates built from the stored
   ball; Ask classifies the question with rules and answers from stored facts
   (refusing out-of-scope questions); chat still runs the instant heuristic
-  moderation filter, and the LLM "SAFE/ABUSE" check is skipped (messages are
-  allowed through the heuristic). Nothing in the app stops working.
+  moderation filter, with a stricter word list in place of the LLM
+  "SAFE/ABUSE" check. Nothing in the app stops working.
 - **Timeouts.** `LLM_TIMEOUT_MS=12000` because Gemini 3.5 Flash-Lite can take
   around 6 seconds. Groq's `gpt-oss-20b` runs with low reasoning effort for
   fast one-line labels and commentary.
@@ -430,11 +428,9 @@ quota so every feature keeps working:
   empty value). The logs will show `template engine`; all endpoints behave
   the same with template output.
 
-Operational note: `LLM_BACKGROUND_INTERVAL_MS` is process-wide, so one Render
-instance produces at most ~720 background LLM calls a day while the simulator
-runs. That leaves plenty of free quota for fan-triggered Ask and chat
-moderation. Check provider consoles if you see template-only answers; the
-Render logs never print API keys.
+Operational note: a busy day of watching can use up the second provider's daily
+quota. Commentary then falls back to code-written lines until it resets. Raise
+`LLM_COMMENTARY_INTERVAL_MS` to stretch it. The logs never print API keys.
 
 ---
 
@@ -458,7 +454,7 @@ Render logs never print API keys.
 - **Single instance only.** Render Free runs one instance, which is exactly
   what the in-process simulator, in-memory WebSocket hub and chat rate limiter
   assume. Do not scale to multiple instances without enabling `REDIS_URL`
-  (the Redis bus is implemented but not runtime-tested in this repo) and
+  (set `REDIS_URL` on every instance) and
   electing a single simulator leader.
 - **No Redis needed on Render Free.** The realtime bus stays `memory`; the
   server logs `realtime bus: memory`.

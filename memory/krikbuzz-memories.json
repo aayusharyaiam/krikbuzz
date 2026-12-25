@@ -55,7 +55,7 @@
   },
   {
     "id": "kb-mem-ai-grounding",
-    "content": "AI commentary, 'Ask the match', chat moderation and innings summaries use optional LLM providers in ordered failover (LLM_PROVIDERS, default groq:openai/gpt-oss-20b then gemini:gemini-3.5-flash-lite when keys exist) with per-provider cooldowns honouring Retry-After/reset hints, and always fall back to deterministic grounded templates. Routine background calls (commentary, summaries) are rationed by LLM_BACKGROUND_INTERVAL_MS (default 120000ms); interactive Ask and moderation are never rationed. Ask answers come from a typed fact sheet of stored match data; numbersAreGrounded rejects any LLM output with ungrounded numbers, and out-of-scope questions (other tournaments/seasons/predictions/chit-chat) return a digit-free refusal. Live-verified Dec 2026 with Groq + Gemini keys.",
+    "content": "AI commentary, Ask, moderation and summaries use optional LLM providers in LLM_PROVIDERS order. Code computes every fact; a model may only reword, and ai/grounding.ts rejects changed, moved or added numbers and names. Per-ball commentary is batched every LLM_COMMENTARY_INTERVAL_MS (10s), only while someone watches, and avoids the primary provider so moderation and Ask keep its quota (Groq free can be 10 RPM). With no model answer, moderation uses a stricter word list.",
     "user_id": "krikbuzz",
     "importance": 0.95,
     "entity_refs": [
@@ -207,6 +207,32 @@
     "turn_id": null,
     "created_at": "2026-12-21T08:09:39.000000",
     "valid_from": "2026-12-21T08:09:39.000000",
+    "valid_until": null,
+    "supersedes": null,
+    "superseded_by": null,
+    "promoted_from": null,
+    "promotion_chain": [],
+    "access_count": 0,
+    "last_accessed": null,
+    "embedding": null
+  },
+  {
+    "id": "kb-mem-lessons-2026-12-25",
+    "content": "Lessons 2026-12-25: run the production bundle, not just tests (ioredis as an optionalDependency was inlined by tsup and broke Redis, hidden by a silent memory fallback). An over starts on its first delivery, legal or not. Keep at most 3s between balls across match restarts. Service-worker cache lookups need ignoreVary because the API sends Vary: Origin. Stop local servers before REDIS_TEST_URL tests; they share a channel. Regressions are pinned in requirements.test.ts.",
+    "user_id": "krikbuzz",
+    "importance": 0.9,
+    "entity_refs": [
+      "apps/api/test/requirements.test.ts",
+      "scripts/live-check.mjs"
+    ],
+    "metadata": {
+      "kind": "lessons"
+    },
+    "session_id": null,
+    "agent_id": null,
+    "turn_id": null,
+    "created_at": "2026-12-25T12:00:00",
+    "valid_from": "2026-12-25T12:00:00",
     "valid_until": null,
     "supersedes": null,
     "superseded_by": null,

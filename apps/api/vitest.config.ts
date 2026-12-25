@@ -7,6 +7,7 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 30_000,
     pool: "forks",
-    fileParallelism: false,
+    // Each file builds its own in-memory database, so files are independent.
+    maxWorkers: 4,
   },
 });

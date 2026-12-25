@@ -1,7 +1,13 @@
 import type { FastifyInstance } from "fastify";
-import { BUCKETS, isBucket, type Prediction } from "@krikbuzz/shared";
+import { BUCKETS, isBucket, type Bucket, type OpenPrediction, type Prediction } from "@krikbuzz/shared";
 import type { AppContext } from "../context.js";
-import { UniqueViolationError } from "../db/store.js";
+import { openPredictionOf, UniqueViolationError } from "../db/store.js";
+
+class LockedError extends Error {
+  constructor(readonly open: OpenPrediction) {
+    super("Over is locked");
+  }
+}
 
 const predictionSchema = {
   body: {
@@ -16,11 +22,11 @@ const predictionSchema = {
 } as const;
 
 export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext): void {
-  const { store, hub, guards } = ctx;
+  const { store, guards } = ctx;
 
   app.post(
     "/api/matches/:id/predictions",
-    { preHandler: guards.requireAuth, schema: predictionSchema },
+    { onRequest: guards.requireAuth, schema: predictionSchema },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const body = request.body as { innings: number; over: number; bucket: string };
@@ -31,57 +37,39 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
       }
       const match = await store.getMatch(id);
       if (!match) return reply.code(404).send({ error: "Match not found" });
-      if (match.status === "completed") {
-        return reply.code(409).send({ error: "The match is complete; predictions are closed", code: "prediction_locked" });
-      }
-
-      const innings = await store.getInnings(id, match.cycle, match.current_innings);
-      if (!innings || innings.status !== "live") {
-        return reply.code(409).send({ error: "No live innings right now", code: "prediction_locked" });
-      }
-      if (body.innings !== match.current_innings) {
-        return reply.code(409).send({
-          error: `Predictions are only open for the current innings (${match.current_innings})`,
-          code: "prediction_locked",
-        });
-      }
-      if (body.over < 1 || body.over > match.format_overs) {
+      if (body.over > match.format_overs) {
         return reply.code(400).send({ error: `Over must be between 1 and ${match.format_overs}` });
       }
 
-      // Exactly one over is open at a time:
-      //  - before the first ball of the current over: that over
-      //  - once the current over is underway: the next over
-      // Everything else is locked as soon as the target over starts.
-      const ballsThisOver = innings.legal_balls % 6;
-      const isOpen =
-        (body.over === match.current_over && ballsThisOver === 0) ||
-        (body.over === match.current_over + 1 && ballsThisOver > 0);
-
-      if (!isOpen) {
-        const openOver =
-          ballsThisOver === 0 ? match.current_over : Math.min(match.current_over + 1, match.format_overs);
-        return reply.code(409).send({
-          error: `Over ${body.over} is locked. The open over is ${openOver}.`,
-          code: "prediction_locked",
-          openOver,
-        });
-      }
-
       try {
-        const prediction = await store.createPrediction({
-          matchId: id,
-          userId: user.id,
-          cycle: match.cycle,
-          innings: body.innings,
-          over: body.over,
-          bucket: body.bucket,
+        // Check and save under one lock on the match row. A ball being bowled at
+        // the same moment lands entirely before (over locked) or entirely after
+        // (prediction counts); it can never slip in between.
+        const prediction = await store.transaction(async () => {
+          const locked = (await store.getMatchForShare(id))!;
+          const open = openPredictionOf(locked, await store.lastBallPosition(id));
+          if (open.innings !== body.innings || open.over !== body.over) {
+            throw new LockedError(open);
+          }
+          return store.createPrediction({
+            matchId: id,
+            userId: user.id,
+            cycle: open.cycle,
+            innings: body.innings,
+            over: body.over,
+            bucket: body.bucket as Bucket,
+          });
         });
-        // Let other tabs/instances know the leaderboard may change soon; this
-        // is cheap and keeps live clients in sync on lock state.
-        hub.publish(id, { type: "leaderboard", matchId: id, entries: await store.leaderboard(id) });
         return reply.code(201).send({ prediction });
       } catch (error) {
+        if (error instanceof LockedError) {
+          return reply.code(409).send({
+            error: `Over ${body.over} of innings ${body.innings} is locked. Over ${error.open.over} of innings ${error.open.innings} is open.`,
+            code: "prediction_locked",
+            openOver: error.open.over,
+            openInnings: error.open.innings,
+          });
+        }
         if (error instanceof UniqueViolationError) {
           return reply.code(409).send({
             error: `You already predicted over ${body.over}`,
@@ -95,7 +83,7 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get(
     "/api/matches/:id/predictions/me",
-    { preHandler: guards.requireAuth },
+    { onRequest: guards.requireAuth },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const query = request.query as { innings?: string };
@@ -104,14 +92,14 @@ export function registerPredictionRoutes(app: FastifyInstance, ctx: AppContext):
       const innings =
         query.innings !== undefined && Number.isFinite(Number(query.innings))
           ? Number(query.innings)
-          : match.current_innings;
+          : undefined;
       const predictions: Prediction[] = await store.getUserPredictions(
         id,
         request.user!.id,
         match.cycle,
         innings,
       );
-      return { predictions, cycle: match.cycle, innings };
+      return { predictions, cycle: match.cycle };
     },
   );
 

@@ -1,4 +1,4 @@
-import type { Ball, InningsState, MatchState, Prediction } from "@krikbuzz/shared";
+import { openPredictionFor, requiredRunRate, type Ball, type MatchState, type Prediction } from "@krikbuzz/shared";
 
 /** "just now" / "12s ago" / "4m ago" for chat timestamps. */
 export function timeAgo(iso: string, now = Date.now()): string {
@@ -25,44 +25,58 @@ export function formatDecimal(value: number): string {
 }
 
 export interface OpenOverInfo {
-  open: boolean;
-  over: number | null;
-  /** True when the current over has not started yet (ball 0). */
-  startsNext: boolean;
+  cycle: number;
+  innings: number;
+  over: number;
   reason: string;
 }
 
-/**
- * Mirrors the server's prediction window:
- *  - legalBalls % 6 === 0 → the current over is open (not started yet)
- *  - otherwise → the next over is open until the current one ends
- *  - once the innings/match is complete → closed
- */
-export function openOverFor(state: MatchState, innings: InningsState | null): OpenOverInfo {
-  if (state.status === "completed" || !innings || innings.status !== "live") {
-    return { open: false, over: null, startsNext: false, reason: "Predictions are closed for this innings." };
+/** Explains the open over. The rule itself lives in `openPredictionFor`. */
+export function openOverFor(state: MatchState): OpenOverInfo {
+  const open = state.openPrediction;
+  if (open.cycle !== state.cycle) {
+    return { ...open, reason: "First over of the next match. Locks on its first ball." };
   }
-  const ballsThisOver = innings.legalBalls % 6;
-  if (ballsThisOver === 0) {
-    if (state.currentOver > state.formatOvers) {
-      return { open: false, over: null, startsNext: false, reason: "Predictions are closed for this innings." };
-    }
-    return {
-      open: true,
-      over: state.currentOver,
-      startsNext: false,
-      reason: `Over ${state.currentOver} hasn't started — locks on the first ball.`,
-    };
-  }
-  const next = state.currentOver + 1;
-  if (next > state.formatOvers) {
-    return { open: false, over: null, startsNext: true, reason: "No overs left to predict in this innings." };
-  }
+  const label = open.innings === state.currentInnings ? `over ${open.over}` : `over ${open.over} of the chase`;
+  const waiting = open.innings === state.currentInnings && open.over === state.currentOver;
   return {
-    open: true,
-    over: next,
-    startsNext: true,
-    reason: `Open until over ${state.currentOver} ends, locks at the first ball of over ${next}.`,
+    ...open,
+    reason: waiting
+      ? `Over ${open.over} hasn't started. Locks on its first ball.`
+      : `Open while over ${state.currentOver} is bowled. Locks on the first ball of ${label}.`,
+  };
+}
+
+/** The match state after a ball, so the scoreboard and lock move with the feed. */
+export function stateAfterBall(state: MatchState, ball: Ball, batting?: MatchState["batting"]): MatchState {
+  const overComplete = ball.legal && ball.ballInOver === 6;
+  const currentOver = overComplete ? Math.min(ball.over + 1, state.formatOvers) : ball.over;
+  return {
+    ...state,
+    lastSeq: ball.seq,
+    score: ball.score,
+    batting: batting ?? state.batting,
+    currentInnings: ball.innings,
+    currentOver,
+    openPrediction: openPredictionFor({
+      completed: false,
+      cycle: ball.cycle,
+      innings: ball.innings,
+      over: overComplete ? ball.over + 1 : ball.over,
+      overStarted: !overComplete,
+      formatOvers: state.formatOvers,
+    }),
+    innings:
+      state.innings && state.innings.innings === ball.innings
+        ? {
+            ...state.innings,
+            runs: ball.score.runs,
+            wickets: ball.score.wickets,
+            legalBalls: ball.score.legalBalls,
+            overs: ball.score.overs,
+            runRate: ball.score.runRate,
+          }
+        : state.innings,
   };
 }
 
@@ -93,7 +107,7 @@ export function chaseText(state: MatchState): string | null {
   const need = Math.max(0, innings.target - innings.runs);
   const ballsLeft = Math.max(0, state.formatOvers * 6 - innings.legalBalls);
   if (ballsLeft === 0) return null;
-  const rrr = Math.round(((need * 6) / ballsLeft + Number.EPSILON) * 100) / 100;
+  const rrr = requiredRunRate(innings.target, innings.runs, innings.legalBalls, state.formatOvers * 6);
   return `Need ${need} from ${ballsLeft} ball${ballsLeft === 1 ? "" : "s"} · RRR ${rrr.toFixed(2)}`;
 }
 

@@ -12,6 +12,7 @@ import { Tabs, type TabItem } from "../components/Tabs";
 import { useMatch } from "../hooks/useMatch";
 import { api, ApiError } from "../lib/api";
 import { ballAnnouncement } from "../lib/format";
+import { disablePush, enablePush, pushSupported } from "../lib/push";
 
 const NOTIFY_KEY = "krikbuzz.notify.v1";
 
@@ -78,6 +79,23 @@ export function MatchPage() {
     notificationsSupported ? Notification.permission : "denied",
   );
 
+  const [pushActive, setPushActive] = useState(false);
+
+  // Turn push on or off with the preference. If the push service is out of
+  // reach the in-page alerts above still work.
+  useEffect(() => {
+    if (!pushSupported) return;
+    let cancelled = false;
+    const wanted = notify && permission === "granted";
+    (wanted ? enablePush(id) : disablePush()).then(
+      () => !cancelled && setPushActive(wanted),
+      () => !cancelled && setPushActive(false),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id, notify, permission]);
+
   const chatCountRef = useRef(0);
   const lastBallSeqRef = useRef<number | null>(null);
 
@@ -102,26 +120,12 @@ export function MatchPage() {
     setAnnouncement(ballAnnouncement(ball));
   }, [view.latestBall]);
 
-  useEffect(() => {
-    const ball = view.latestBall;
-    if (ball?.commentary) {
-      setAnnouncement((current) => (current.endsWith(ball.commentary!) ? current : `${current} ${ball.commentary}`));
-    }
-  }, [view.latestBall]);
-
-  // Wicket push notifications (when enabled and permitted).
-  useEffect(() => {
-    const ball = view.latestBall;
-    if (!ball || !ball.wicket || !notify || !notificationsSupported || Notification.permission !== "granted") return;
-    if (ball.seq === lastBallSeqRef.current && announcement.startsWith("Wicket")) {
-      // handled below with a dedicated ref guard
-    }
-  }, [view.latestBall, notify, notificationsSupported, announcement]);
-
+  // In-page wicket alerts, for browsers without Web Push. With push on, the
+  // service worker shows them instead, even when this page is closed.
   const notifiedSeqRef = useRef<number | null>(null);
   useEffect(() => {
     const ball = view.latestBall;
-    if (!ball || !ball.wicket || !notify || !notificationsSupported) return;
+    if (!ball || !ball.wicket || !notify || pushActive || !notificationsSupported) return;
     if (Notification.permission !== "granted") return;
     if (notifiedSeqRef.current === ball.seq) return;
     notifiedSeqRef.current = ball.seq;
@@ -135,7 +139,7 @@ export function MatchPage() {
     } catch {
       // Some browsers require a service-worker notification; ignore failures.
     }
-  }, [view.latestBall, view.state, notify, notificationsSupported]);
+  }, [view.latestBall, view.state, notify, pushActive, notificationsSupported]);
 
   // Auto-dismiss the "your prediction scored" toast.
   useEffect(() => {
@@ -335,7 +339,7 @@ export function MatchPage() {
             <header className="card__head">
               <div>
                 <h2 className="card__title">Live feed</h2>
-                <p className="muted muted--sm">Newest first · each ball is followed by grounded AI commentary.</p>
+                <p className="muted muted--sm">Newest first · lines marked AI are written by a model from that ball's data.</p>
               </div>
               <span className="badge badge--ghost">Innings {state.currentInnings}</span>
             </header>

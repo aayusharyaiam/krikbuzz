@@ -1,12 +1,16 @@
 import { formatOvers, runRate, type InningsSummary } from "@krikbuzz/shared";
 import type { Store } from "../db/store.js";
 import type { Hub } from "../realtime/hub.js";
-import { cleanOneLine, numbersAreGrounded, type LlmClient } from "./llm.js";
+import { isFaithfulRephrase } from "./grounding.js";
+import { cleanOneLine, type LlmClient } from "./llm.js";
 
-const SUMMARY_SYSTEM = `You are a cricket analyst writing an innings summary.
-Rewrite the verified summary in at most two sentences using ONLY the numbers and names in FACTS.
-Do not add any statistic, prediction or player that is not in FACTS.
-No emojis, no markdown.`;
+const SUMMARY_SYSTEM = `You are a cricket writer. Rewrite each numbered line of an innings report so it reads vividly.
+Reply with the same numbered lines, formatted exactly as: <number>|<sentence>
+Rules:
+- One sentence per line, at most 30 words.
+- Keep every number in the line, as digits, in the same order. Add no other number.
+- Keep every name. Add no player, team, statistic, prediction or cause that is not in the line.
+- No emojis, no markdown.`;
 
 function count(n: number, singular: string, plural = `${singular}s`): string {
   return `${n} ${n === 1 ? singular : plural}`;
@@ -20,7 +24,7 @@ export interface SummaryInput {
 
 /**
  * Innings summary with three highlights (G2). Deterministic by default; the
- * optional LLM rephrase is guarded by the same numeric check as Ask the match.
+ * optional LLM rewrite is guarded by the same check as Ask the match.
  */
 export class SummaryService {
   private stopped = false;
@@ -99,46 +103,24 @@ export class SummaryService {
       summary = `${innings.batting_team} ${inningsNumber === 1 ? "posted" : "finished on"} ${innings.runs}/${innings.wickets} in ${overs} overs at ${rr} an over.`;
     }
 
-    const facts = {
-      battingTeam: innings.batting_team,
-      runs: innings.runs,
-      wickets: innings.wickets,
-      overs,
-      runRate: rr,
-      target: innings.target,
-      topScorer: top
-        ? { name: top.name, runs: top.runs, balls: top.balls, fours: top.fours, sixes: top.sixes }
-        : null,
-      bowler: bowler
-        ? {
-            name: bowler.name,
-            wickets: bowler.wickets,
-            runs: bowler.runs,
-            legalBalls: bowler.legalBalls,
-            overs: formatOvers(bowler.legalBalls),
-          }
-        : null,
-      boundaries: { fours, sixes },
-      lastFiveOversRuns: lastFive,
-      highlights,
-      summary,
-    };
-
+    // The report is already complete and correct. The model may only improve
+    // the wording, one line at a time, and each line must pass the same check
+    // as an Ask answer or we keep ours.
+    const lines = [summary, ...highlights.slice(0, 3)];
     if (this.llm.enabled) {
-      const rephrased = cleanOneLine(
-        await this.llm.complete(
-          SUMMARY_SYSTEM,
-          `FACTS:\n${JSON.stringify(facts)}\n\nVERIFIED SUMMARY:\n${summary}`,
-          { maxTokens: 220, temperature: 0.3, background: true },
-        ),
+      const reply = await this.llm.complete(
+        SUMMARY_SYSTEM,
+        lines.map((line, index) => `${index + 1}|${line}`).join("\n"),
+        { maxTokens: 400, temperature: 0.5 },
       );
-      if (
-        rephrased &&
-        rephrased.length <= 400 &&
-        /[.!?]["')\]]?$/.test(rephrased) &&
-        numbersAreGrounded(rephrased, facts)
-      ) {
-        summary = rephrased;
+      for (const raw of reply?.split("\n") ?? []) {
+        const match = /^\W*(\d+)\s*\|\s*(.+)$/.exec(raw);
+        const index = Number(match?.[1]) - 1;
+        const text = cleanOneLine(match?.[2] ?? null);
+        const original = lines[index];
+        if (text && original && text.length <= 300 && /[.!?]$/.test(text) && isFaithfulRephrase(text, original)) {
+          lines[index] = text;
+        }
       }
     }
 
@@ -154,8 +136,8 @@ export class SummaryService {
       matchId,
       cycle,
       innings: inningsNumber,
-      summary,
-      highlights: highlights.slice(0, 3),
+      summary: lines[0]!,
+      highlights: lines.slice(1),
     });
     if (this.stopped) return;
     this.hub.publish(matchId, { type: "innings_summary", matchId, summary: saved });

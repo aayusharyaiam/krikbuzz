@@ -61,7 +61,7 @@ export function BallFeed({ balls, innings }: BallFeedProps) {
           return (
             <Fragment key={ball.seq}>
               {startsOver ? (
-                <li className="feed__over" role="presentation" aria-hidden="true">
+                <li className="feed__over" aria-hidden="true">
                   <span className="feed__over-label">Over {ball.over}</span>
                   <span className="feed__over-rule" />
                 </li>
@@ -80,7 +80,9 @@ export function BallFeed({ balls, innings }: BallFeedProps) {
                   </p>
                   {ball.commentary ? (
                     <p className="ball__commentary">
-                      <span className="ai-tag" aria-hidden="true">AI</span>
+                      {ball.commentarySource === "ai" ? (
+                        <span className="ai-tag" title="Written by AI from this ball's data">AI</span>
+                      ) : null}
                       {ball.commentary}
                     </p>
                   ) : (

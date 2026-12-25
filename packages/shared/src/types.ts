@@ -13,6 +13,8 @@ export interface PublicUser {
 export const BUCKETS = ["0-5", "6-10", "11+"] as const;
 export type Bucket = (typeof BUCKETS)[number];
 
+export type CommentarySource = "ai" | "template";
+
 export type ExtraType = "wide" | "noball" | null;
 
 export interface Score {
@@ -47,6 +49,8 @@ export interface Ball {
   dismissed: string | null;
   score: Score;
   commentary: string | null;
+  /** Who wrote the line: a model, or the grounded template engine. */
+  commentarySource: CommentarySource | null;
   createdAt: string;
 }
 
@@ -65,6 +69,37 @@ export interface InningsState {
   status: "live" | "completed";
 }
 
+export interface BattingStat {
+  name: string;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  /** How the batter got out, e.g. "caught b Mitchell Starc", or null while not out. */
+  dismissal: string | null;
+}
+
+export interface BowlingStat {
+  name: string;
+  legalBalls: number;
+  runs: number;
+  wickets: number;
+}
+
+export interface InningsCard {
+  innings: number;
+  battingTeam: string;
+  batting: BattingStat[];
+  bowling: BowlingStat[];
+}
+
+export interface OpenPrediction {
+  /** The next match's number once this one is ending; see MatchState.cycle. */
+  cycle: number;
+  innings: number;
+  over: number;
+}
+
 export interface MatchState {
   id: string;
   name: string;
@@ -77,6 +112,10 @@ export interface MatchState {
   currentOver: number;
   cycle: number;
   result: string | null;
+  /** Result of the demo match that finished just before this one. */
+  previousResult: string | null;
+  /** The single over fans can predict right now. */
+  openPrediction: OpenPrediction;
   innings: InningsState | null;
   score: Score;
   lastSeq: number;
@@ -145,8 +184,8 @@ export interface AskResponse {
 }
 
 export type WsMessage =
-  | ({ type: "ball" } & Ball)
-  | { type: "commentary"; matchId: string; seq: number; text: string }
+  | ({ type: "ball"; /** Who is in next; only on live balls. */ batting?: MatchState["batting"] } & Ball)
+  | { type: "commentary"; matchId: string; seq: number; text: string; source: CommentarySource }
   | { type: "chat"; matchId: string; message: ChatMessage }
   | { type: "leaderboard"; matchId: string; entries: LeaderboardEntry[] }
   | {

@@ -33,7 +33,7 @@ export function PredictPanel({
   onPredicted,
   onSignInRequired,
 }: PredictPanelProps) {
-  const info = openOverFor(state, state.innings);
+  const info = openOverFor(state);
   const [selected, setSelected] = useState<Bucket | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,24 +42,19 @@ export function PredictPanel({
   useEffect(() => {
     setError(null);
     setSelected(null);
-  }, [info.over, state.cycle, state.currentInnings]);
+  }, [info.over, info.innings, info.cycle]);
 
-  const existing = useMemo(
-    () =>
-      info.over === null
-        ? undefined
-        : myPredictions.find((item) => item.innings === state.currentInnings && item.over === info.over),
-    [myPredictions, info.over, state.currentInnings],
+  const existing = myPredictions.find(
+    (item) => item.cycle === info.cycle && item.innings === info.innings && item.over === info.over,
   );
 
   const history = useMemo(
-    () => [...myPredictions].sort((a, b) => b.over - a.over),
+    () => [...myPredictions].sort((a, b) => b.cycle - a.cycle || b.innings - a.innings || b.over - a.over),
     [myPredictions],
   );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!info.open || info.over === null) return;
     if (!token || !user) {
       onSignInRequired();
       return;
@@ -72,7 +67,7 @@ export function PredictPanel({
     setError(null);
     try {
       const { prediction } = await api.predict(matchId, token, {
-        innings: state.currentInnings,
+        innings: info.innings,
         over: info.over,
         bucket: selected,
       });
@@ -106,21 +101,12 @@ export function PredictPanel({
               Call how many runs will be scored. <strong>10 pts</strong> exact · <strong>3 pts</strong> adjacent bucket.
             </p>
           </div>
-          {info.open && info.over !== null ? (
-            <span className="badge badge--open">
-              {info.startsNext ? `Ov ${info.over} open` : `Ov ${info.over} open`}
+          <span className="badge badge--open">
+              Ov {info.over} open
             </span>
-          ) : (
-            <span className="badge badge--ghost">Locked</span>
-          )}
         </header>
 
-        {!info.open || info.over === null ? (
-          <div className="notice notice--info">
-            <p>{info.reason}</p>
-            <p className="muted muted--sm">Keep watching — the next over opens for predictions when this innings moves on.</p>
-          </div>
-        ) : existing ? (
+        {existing ? (
           <div className="locked-in" role="status">
             <div className="locked-in__icon" aria-hidden="true">🔒</div>
             <div>
@@ -147,7 +133,7 @@ export function PredictPanel({
         ) : (
           <form onSubmit={submit} className="predict-form">
             <p className="predict-form__hint" id="predict-hint">
-              Over {info.over} · innings {state.currentInnings}. {info.reason}
+              Over {info.over} · innings {info.innings}. {info.reason}
             </p>
             <div className="buckets" role="radiogroup" aria-labelledby="predict-hint">
               {BUCKETS.map((bucket) => (
@@ -165,9 +151,7 @@ export function PredictPanel({
                   />
                   <span className="bucket__runs">{bucket}</span>
                   <span className="bucket__hint">{BUCKET_HINTS[bucket]}</span>
-                  {bucket === "0-5" ? <span className="bucket__pts">10 pts exact</span> : null}
-                  {bucket === "6-10" ? <span className="bucket__pts">10 pts exact</span> : null}
-                  {bucket === "11+" ? <span className="bucket__pts">10 pts exact</span> : null}
+                  <span className="bucket__pts">10 pts exact</span>
                 </label>
               ))}
             </div>
@@ -190,20 +174,20 @@ export function PredictPanel({
         )}
       </section>
 
-      <section className="card" aria-label="Your predictions this innings">
+      <section className="card" aria-label="Your predictions this match">
         <header className="card__head">
-          <h2 className="card__title">Your calls · innings {state.currentInnings}</h2>
+          <h2 className="card__title">Your calls · this match</h2>
           <span className="muted muted--sm">{history.length} made</span>
         </header>
         {!user ? (
           <p className="muted">Sign in to see your predictions.</p>
         ) : history.length === 0 ? (
-          <p className="muted">No predictions yet this innings. Pick a bucket above before the over starts.</p>
+          <p className="muted">No predictions yet this match. Pick a bucket above before the over starts.</p>
         ) : (
           <ul className="prediction-list">
             {history.map((prediction) => (
               <li key={prediction.id} className="prediction-row">
-                <span className="prediction-row__over">Ov {prediction.over}</span>
+                <span className="prediction-row__over">{prediction.cycle > state.cycle ? "Next · " : ""}Inn {prediction.innings} · Ov {prediction.over}</span>
                 <span className="prediction-row__bucket">
                   <span className="muted muted--sm">You called</span> {prediction.bucket}
                 </span>

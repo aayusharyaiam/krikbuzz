@@ -2,7 +2,7 @@
 
 This document describes how Krikbuzz Live is put together: the runtime components, the ball-delivery hot path, consistency and reconnect guarantees, the AI grounding boundary, and the deployment/scaling constraints. For setup, API examples, and the requirement-by-requirement walkthrough, see [`README.md`](./README.md). Agent workflow and memory tooling are documented in [`AGENTS.md`](./AGENTS.md).
 
-**Status:** the full stack is implemented and verified locally (98 tests, 28/28 smoke checks, 50/50 fan-out with max 9 ms latency, Playwright browser E2E and live Groq + Gemini AI checks). Render free-hosting assets are ready (`render.yaml`, keep-alive workflow, [`HOSTING.md`](./HOSTING.md)); no public live deployment URL exists yet; see [Deployment topology](#10-deployment-topology).
+**Status:** the full stack is implemented and verified locally, including two production instances on real Postgres and Valkey. See the README for results. Not yet deployed.
 
 ---
 
@@ -90,7 +90,7 @@ apps/api/src/
     moderation.ts           chat classification
     summary.ts              innings summary + 3 highlights
 apps/web/src/               React app, components, hooks, auth, API/WS clients
-scripts/                    smoke.mjs, fanout-50.mjs
+scripts/                    smoke.mjs, fanout-50.mjs, live-check.mjs
 graphify-out/               committed knowledge graph and report
 memory/                     committed Headroom memory seed
 ```
@@ -317,7 +317,7 @@ Backpressure: the hub closes a socket whose `bufferedAmount()` exceeds 512 KB wi
 
 1. Bearer auth resolves the fan.
 2. Text is whitespace-normalised and length-limited (280 characters).
-3. The in-process sliding-window limiter enforces 5 messages per 10 seconds per fan (`429 rate_limited`, `Retry-After`).
+3. A sliding window enforces 5 messages per 10 seconds per fan (`429 rate_limited`, `Retry-After`). With Redis it is one window shared by every instance.
 4. Moderation runs before storage/broadcast. A block returns `422 moderation_blocked`; nothing is persisted or published.
 5. Clean messages are inserted, mapped with the author name, and published as `chat`.
 
@@ -334,20 +334,20 @@ question
   -> deterministic template answer assembled from those facts
   -> if LLM enabled and the answer is not a refusal:
        ask the model to rephrase the verified answer
-       numbersAreGrounded(rephrase, facts)
+       isFaithfulRephrase(rephrase, answer)
          pass -> return the rephrased answer
          fail -> return the verified template
   -> unknown/unanswerable -> digit-free refusal
   -> every response carries { answer, intent, grounded: true }
 ```
 
-The LLM never queries the database and never receives write access. It can only classify an unknown question or rephrase an already-grounded answer. Every numeric token in model output must appear in the fact sheet. Commentary and summaries use the same principle with ball/innings facts.
+The LLM never queries the database and never receives write access. It can only classify a question or reword an answer that code already computed. The reworded text must keep the same numbers in the same order and the same names (`ai/grounding.ts`), or the computed answer is used. Commentary and summaries follow the same principle.
 
 ### 6.6 Commentary and innings summaries
 
-- Commentary is queued after the ball commit with bounded concurrency and a bounded queue (2 workers, 40 pending). If the queue is full or the model fails, a deterministic template line is generated.
-- Accepted model commentary must be one line, within length limits, and numerically grounded.
-- At innings end, the summary service reads stored cards/overs/boundaries, produces at most two sentences plus three highlights, optionally rephrases under the numeric guard, persists the result, and publishes `innings_summary`.
+- Every ball gets a deterministic line right after its broadcast. Balls bowled since the last model call go out together in the next one (up to 8, every 10 s, only while someone is watching), and accepted lines replace the deterministic ones.
+- Accepted commentary must be one complete sentence that agrees with the ball: its numbers, names, runs, extras and dismissal, with no invented field positions or shots.
+- At innings end, a summary and three highlights are computed from stored cards. A model may reword each line; a line that fails the check keeps its computed wording.
 - Both services stop cleanly during shutdown; commentary is keyed by ball `seq` and summary generation is idempotent per cycle/innings.
 
 ### 6.7 Authentication and authorization
@@ -470,14 +470,14 @@ Metrics to watch: p99 fan-out latency, event-loop lag, open WebSocket count, per
 
 ## 12. Observability and testing
 
-- **Unit/integration tests:** 11 shared, 66 API (in-memory PGlite, including quota-resilient failover and ball-retention tests), 21 web — 98 total.
+- **Unit/integration tests:** shared rules, API (in-memory PGlite; Redis tests when `REDIS_TEST_URL` is set) and web.
 - **End-to-end smoke:** `scripts/smoke.mjs` exercises health, auth, roles, matches, replay, live fan-out, balls/state, predictions, leaderboard, chat/moderation, grounded Ask/refusal, and commentary. It runs in GitHub Actions CI alongside typecheck, tests, build and the 50-fan fan-out benchmark.
-- **Fan-out benchmark:** `scripts/fanout-50.mjs` connects 50 concurrent WS clients and asserts one live ball reaches all of them within 1 s.
+- **Fan-out benchmark:** `scripts/fanout-50.mjs` sends one ball to 50 clients. `scripts/live-check.mjs` watches the simulator with 50 clients, including ten that reconnect, and checks order, latency and gaps.
 - **Browser verification:** Playwright audits at 390×844, 820×1180 and 1440×900 plus a full E2E at mobile width: no horizontal overflow, self-hosted fonts loaded, live WebSocket updates, signup/session, locked prediction, chat, grounded and refused Ask, leaderboard, scorecards, keyboard tabs/skip link, offline banner, accessible labels, touch-target sizes and zero console errors.
 - **Graphify:** `graphify-out/` contains the code knowledge graph and report for architecture queries; refresh with `graphify update .`.
 - **Headroom:** `memory/krikbuzz-memories.json` seeds durable project memory; see `AGENTS.md`.
 
-Current verified results: typecheck passes; all 98 tests pass; production build succeeds; smoke 28/28 (including against the production single-origin server); 50/50 fans received one ball within 1000 ms (min 8 ms, avg 9 ms, max 9 ms); the Playwright UI audit and E2E report no failures or console errors; live Groq (`openai/gpt-oss-20b`) + Gemini (`gemini-3.5-flash-lite`) commentary, grounded Ask, moderation and failover were verified against the real APIs. Redis pub/sub (G1) remains the only implemented path not runtime-tested here (no `redis-server`).
+Current results are in the README under Testing.
 
 ---
 
@@ -490,13 +490,13 @@ Current verified results: typecheck passes; all 98 tests pass; production build 
 | Monotonic `seq` + replay | Deterministic ordering and gap-free reconnect without complex client state | Backlog reads and replay buffering add complexity |
 | Row lock per delivery | Correct score/seq/prediction updates under concurrency | Throughput limited to one delivery at a time per match |
 | Post-commit broadcast | Fans never see uncommitted state | A crash after commit but before broadcast is recovered by reconnect replay |
-| In-process simulator | Always-live demo with no external scheduler | Not horizontally scalable without leader election |
+| Simulator inside the API, held by a database lease | No separate scheduler; any instance can take over | A hard crash pauses balls for a few seconds until the lease expires |
 | Grounded templates + optional LLM | Works with no key; deterministic tests; no invented stats | LLM value is limited to classification/rephrasing |
-| Ordered LLM failover + background rationing | Free quotas survive a 24/7 simulator; Ask and moderation stay responsive | Background commentary is template-only most of the time by default |
-| 5-cycle ball retention | Keeps free Postgres storage bounded despite 43,200 balls/day | Very old deliveries cannot be replayed and are not in the feed |
+| Batched commentary, kept off the primary provider | Model lines for nearly every ball on free quotas, without starving moderation and Ask | Lines arrive up to about 10 s after the ball; a deterministic line shows until then |
+| 12-match ball retention | Keeps free Postgres storage bounded despite 43,200 balls/day | Balls older than about an hour and a half cannot be replayed |
 | Render Free Blueprint + 10-min keep-alive | No-card free single-instance host compatible with long-lived WebSockets/simulator | 750 instance hours/month is tight; database compute quota can still bind |
-| In-memory hub, optional Redis bus | Zero dependencies locally; scale-out path exists | Multi-instance fan-out requires Redis and sticky sessions |
-| In-process chat limiter | Simple and fast for one instance | Not a global limit across instances |
+| In-memory hub, optional Redis bus | Zero dependencies locally; scale-out by setting one variable | A ball Redis drops reaches other instances when the next one reveals the gap |
+| Chat limiter in memory, or in Redis when configured | Simple for one instance, correct for several | Falls back to per-instance limits while Redis is down |
 
 ---
 

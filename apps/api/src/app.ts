@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import cors from "@fastify/cors";
@@ -11,15 +12,16 @@ import { SummaryService } from "./ai/summary.js";
 import { createGuards } from "./auth/guards.js";
 import { config } from "./config.js";
 import type { AppContext } from "./context.js";
-import { openDatabase } from "./db/database.js";
+import { openDatabase, type Database } from "./db/database.js";
 import { seedAdmin } from "./db/seed.js";
 import { Store, UniqueViolationError } from "./db/store.js";
 import { AppError } from "./errors.js";
 import { Engine } from "./game/engine.js";
 import { Simulator } from "./game/simulator.js";
-import { createBus } from "./realtime/bus.js";
+import { PushService, type PushSender } from "./push/push.js";
+import { createBus, RedisBus } from "./realtime/bus.js";
 import { Hub } from "./realtime/hub.js";
-import { SlidingWindowLimiter } from "./realtime/rate-limit.js";
+import { RedisWindowLimiter, SlidingWindowLimiter } from "./realtime/rate-limit.js";
 import { attachWebSocket, type WsHandle } from "./realtime/ws.js";
 import { registerAskRoutes } from "./routes/ask.js";
 import { registerAuthRoutes } from "./routes/auth.js";
@@ -27,6 +29,7 @@ import { registerChatRoutes } from "./routes/chat.js";
 import { registerHealthRoute } from "./routes/health.js";
 import { registerMatchRoutes } from "./routes/matches.js";
 import { registerPredictionRoutes } from "./routes/predictions.js";
+import { registerPushRoutes } from "./routes/push.js";
 import { registerSimulateRoutes } from "./routes/simulate.js";
 
 export interface BuildAppOptions {
@@ -34,6 +37,10 @@ export interface BuildAppOptions {
   databaseUrl?: string;
   /** PGlite data directory (or ":memory:" for an ephemeral database). */
   dbPath?: string;
+  /** An already open database, e.g. one shared by two instances in tests. */
+  database?: Database;
+  /** Replaces real Web Push delivery in tests. */
+  pushSender?: PushSender;
   /** Start the background demo simulator (default: config.simulator). */
   simulator?: boolean;
   llm?: LlmClient;
@@ -71,11 +78,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     ballIntervalMs: options.ballIntervalMs ?? config.ballIntervalMs,
   };
 
-  const db = await openDatabase({
+  const db =
+    options.database ??
+    (await openDatabase({
     databaseUrl: options.databaseUrl ?? cfg.databaseUrl,
     dataDir: options.dbPath ?? cfg.pglitePath,
-  });
+    }));
   const store = new Store(db);
+  if (!cfg.jwtSecret) {
+    console.warn("[auth] JWT_SECRET is not set; using a random secret stored in the database.");
+    cfg.jwtSecret = await store.getOrCreateMeta("jwt_secret", () => randomBytes(48).toString("base64url"));
+  }
   await seedAdmin(store, cfg);
   await store.ensureMatch({
     id: DEMO_MATCH.id,
@@ -89,14 +102,18 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   const bus = await createBus(options.redisUrl ?? cfg.redisUrl);
   const hub = new Hub(bus);
   const llm = options.llm ?? createLlm(cfg.llm);
-  const commentary = new CommentaryService(store, hub, llm);
+  const commentary = new CommentaryService(store, hub, llm, cfg.llm.commentaryIntervalMs);
   const summaries = new SummaryService(store, hub, llm);
-  const engine = new Engine(store, hub, commentary, summaries);
+  const push = await PushService.create(store, cfg.pushContact, options.pushSender);
+  const engine = new Engine(store, hub, commentary, summaries, push);
   const simulator = new Simulator(store, engine, cfg.ballIntervalMs, DEMO_MATCH.id);
   const moderation = new ModerationService(llm);
   const ask = new AskService(store, llm);
   const guards = createGuards(store, cfg.jwtSecret);
-  const chatLimiter = new SlidingWindowLimiter(cfg.chat.maxMessages, cfg.chat.windowMs);
+  const chatLimiter =
+    bus instanceof RedisBus
+      ? new RedisWindowLimiter(bus.pub, cfg.chat.maxMessages, cfg.chat.windowMs)
+      : new SlidingWindowLimiter(cfg.chat.maxMessages, cfg.chat.windowMs);
 
   const ctx: AppContext = {
     config: cfg,
@@ -110,6 +127,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     summaries,
     moderation,
     ask,
+    push,
     guards,
     chatLimiter,
   };
@@ -124,6 +142,16 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
     origin: cfg.corsOrigin === "*" ? true : cfg.corsOrigin.split(",").map((origin) => origin.trim()),
     methods: ["GET", "POST", "OPTIONS", "HEAD"],
     allowedHeaders: ["Content-Type", "Authorization"],
+  });
+
+  // An empty body is fine for endpoints whose body is optional (/simulate).
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (_request, body, done) => {
+    if (body === "") return done(null, undefined);
+    try {
+      done(null, JSON.parse(body as string));
+    } catch {
+      done(new AppError(400, "Request body is not valid JSON"), undefined);
+    }
   });
 
   app.decorateRequest("user", null);
@@ -141,6 +169,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   registerPredictionRoutes(app, ctx);
   registerChatRoutes(app, ctx);
   registerAskRoutes(app, ctx);
+  registerPushRoutes(app, ctx);
   registerSimulateRoutes(app, ctx);
 
   // Serve the built web client from the same origin when available.
@@ -151,8 +180,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
       root: webDist,
       prefix: "/",
       wildcard: false,
-      cacheControl: true,
-      maxAge: "1h",
+      cacheControl: false,
+      setHeaders: (reply, filePath) => {
+        // Hashed assets never change; everything else must be revalidated, or
+        // fans would keep an old page and service worker after a deploy.
+        const immutable = filePath.includes(`${path.sep}assets${path.sep}`);
+        reply.header("Cache-Control", immutable ? "public, max-age=31536000, immutable" : "no-cache");
+      },
     });
   }
 

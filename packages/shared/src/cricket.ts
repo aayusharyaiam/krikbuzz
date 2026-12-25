@@ -1,4 +1,4 @@
-import { BUCKETS, type Bucket } from "./types.js";
+import { BUCKETS, type Bucket, type OpenPrediction } from "./types.js";
 
 /** Round to two decimals without floating-point noise. */
 export function round2(value: number): number {
@@ -22,7 +22,8 @@ export function oversToBalls(overs: string | number): number {
 /** Runs per over. Zero before the first legal ball (never NaN/Infinity). */
 export function runRate(runs: number, legalBalls: number): number {
   if (legalBalls <= 0) return 0;
-  return round2((runs * 6) / legalBalls);
+  // Rounded from whole numbers; 9.075 has no exact binary form and would drop to 9.07.
+  return Math.round((runs * 600) / legalBalls) / 100;
 }
 
 /** Runs per over the chasing side still needs. */
@@ -34,7 +35,7 @@ export function requiredRunRate(
 ): number {
   const ballsLeft = totalBalls - legalBalls;
   if (ballsLeft <= 0) return 0;
-  return round2(((target - runs) * 6) / ballsLeft);
+  return Math.round(((target - runs) * 600) / ballsLeft) / 100;
 }
 
 export function bucketForRuns(runs: number): Bucket {
@@ -86,4 +87,26 @@ export function isLegalDelivery(extraType: "wide" | "noball" | null): boolean {
 /** Overs left, e.g. 42 balls remaining in a T20 -> "7.0". */
 export function oversRemaining(totalBalls: number, legalBalls: number): string {
   return formatOvers(Math.max(0, totalBalls - legalBalls));
+}
+
+/**
+ * The one over that is open for predictions. An over locks on its first
+ * delivery, legal or not, so a wide or no-ball first up also closes it.
+ * During the last over of the first innings the chase's opening over opens, and
+ * in the last over of the chase (or once it is decided) the next match's does.
+ */
+export function openPredictionFor(input: {
+  completed: boolean;
+  cycle: number;
+  innings: number;
+  over: number;
+  /** True once any delivery of `over` has been bowled. */
+  overStarted: boolean;
+  formatOvers: number;
+}): OpenPrediction {
+  const { completed, cycle, innings, over, overStarted, formatOvers } = input;
+  if (completed) return { cycle: cycle + 1, innings: 1, over: 1 };
+  const candidate = overStarted ? over + 1 : over;
+  if (candidate <= formatOvers) return { cycle, innings, over: candidate };
+  return innings === 1 ? { cycle, innings: 2, over: 1 } : { cycle: cycle + 1, innings: 1, over: 1 };
 }

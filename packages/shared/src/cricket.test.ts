@@ -96,3 +96,10 @@ describe("delivery helpers", () => {
     expect(isLegalDelivery("noball")).toBe(false);
   });
 });
+
+describe("run rate rounding", () => {
+  it("rounds exact halves up", () => {
+    expect(runRate(121, 80)).toBe(9.08);
+    expect(runRate(10, 9)).toBe(6.67);
+  });
+});

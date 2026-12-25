@@ -3,7 +3,8 @@ import type { Bus } from "./bus.js";
 
 /** What the hub needs from a socket wrapper. */
 export interface ClientSink {
-  send(data: string): void;
+  /** `ballSeq` is set for ball messages so the sink can keep them in order. */
+  send(data: string, ballSeq?: number): void;
   close(code: number, reason: string): void;
   /** Bytes waiting in the socket buffer. */
   bufferedAmount(): number;
@@ -55,6 +56,11 @@ export class Hub {
     }
   }
 
+  /** Whether anyone may be watching. Behind Redis, fans can be on another instance. */
+  hasAudience(matchId: string): boolean {
+    return this.bus.mode === "redis" || this.clientCount(matchId) > 0;
+  }
+
   clientCount(matchId: string): number {
     return this.clients.get(matchId)?.size ?? 0;
   }
@@ -70,6 +76,7 @@ export class Hub {
     const set = this.clients.get(matchId);
     if (!set || set.size === 0) return;
     const data = JSON.stringify(message);
+    const ballSeq = message.type === "ball" ? message.seq : undefined;
     for (const client of set) {
       try {
         if (!client.isOpen()) {
@@ -82,7 +89,7 @@ export class Hub {
           set.delete(client);
           continue;
         }
-        client.send(data);
+        client.send(data, ballSeq);
       } catch {
         set.delete(client);
         try {

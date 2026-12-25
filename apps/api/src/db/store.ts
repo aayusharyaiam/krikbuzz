@@ -3,9 +3,12 @@ import { randomUUID } from "node:crypto";
 import {
   bucketForRuns,
   formatOvers,
+  openPredictionFor,
   pointsForPrediction,
   runRate,
   type Ball,
+  type BattingStat,
+  type BowlingStat,
   type Bucket,
   type ChatMessage,
   type ExtraType,
@@ -13,6 +16,7 @@ import {
   type InningsSummary,
   type LeaderboardEntry,
   type MatchState,
+  type OpenPrediction,
   type Prediction,
   type PublicUser,
   type Role,
@@ -25,10 +29,10 @@ import type { Database, SqlExecutor } from "./database.js";
  * How many demo cycles of ball-by-ball history to keep. The simulator writes
  * a delivery every couple of seconds, so without a cap the balls table would
  * grow by tens of thousands of rows a day and outgrow free-tier Postgres
- * storage. Five cycles is roughly an hour of play — far more than reconnect
- * replay or the live UI needs.
+ * storage. A cycle is about eight minutes, so twelve cycles let a fan who was
+ * away for roughly an hour and a half still replay every missed ball.
  */
-const RETAIN_BALL_CYCLES = 5;
+export const RETAIN_BALL_CYCLES = 12;
 
 /* ────────────────────────────── row types ────────────────────────────── */
 
@@ -53,6 +57,7 @@ export interface MatchRow {
   current_over: number;
   cycle: number;
   result: string | null;
+  previous_result: string | null;
   sim_state: string | null;
   created_at: string;
   updated_at: string;
@@ -129,19 +134,10 @@ interface SummaryRow {
   created_at: string;
 }
 
-export interface BattingStat {
-  name: string;
-  runs: number;
-  balls: number;
-  fours: number;
-  sixes: number;
-}
-
-export interface BowlingStat {
-  name: string;
-  legalBalls: number;
-  runs: number;
-  wickets: number;
+export interface PushSubscriptionRow {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
 }
 
 export interface OverScoreRow {
@@ -182,6 +178,8 @@ function mapBall(row: BallRow): Ball {
       runRate: runRate(row.score_runs, legalBalls),
     },
     commentary: row.commentary,
+    commentarySource:
+      row.commentary === null ? null : row.commentary_status === "ready" ? "ai" : "template",
     createdAt: row.created_at,
   };
 }
@@ -201,6 +199,29 @@ export function mapInnings(row: InningsRow): InningsState {
     target: row.target,
     status: row.status,
   };
+}
+
+export interface BallPosition {
+  seq: number;
+  cycle: number;
+  innings: number;
+  over: number;
+}
+
+/** The over open for predictions, derived from the match row and its last ball. */
+export function openPredictionOf(match: MatchRow, last: BallPosition | undefined): OpenPrediction {
+  return openPredictionFor({
+    completed: match.status === "completed",
+    cycle: match.cycle,
+    innings: match.current_innings,
+    over: match.current_over,
+    overStarted:
+      last !== undefined &&
+      last.cycle === match.cycle &&
+      last.innings === match.current_innings &&
+      last.over === match.current_over,
+    formatOvers: match.format_overs,
+  });
 }
 
 function mapPrediction(row: PredictionRow): Prediction {
@@ -332,6 +353,10 @@ export class Store {
     return { id, email: input.email, name: input.name, role: input.role, createdAt };
   }
 
+  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
+    await this.run("UPDATE users SET password_hash = $1 WHERE id = $2", passwordHash, id);
+  }
+
   findUserByEmail(email: string): Promise<UserRow | undefined> {
     return this.get<UserRow>("SELECT * FROM users WHERE email = $1", email.toLowerCase());
   }
@@ -365,7 +390,8 @@ export class Store {
         now,
         now,
       );
-      const match = (await this.getMatch(input.id))!;
+      // Locked, so two instances booting together cannot both create innings 1.
+      const match = (await this.getMatchForUpdate(input.id))!;
       const innings = await this.getInnings(input.id, match.cycle, match.current_innings);
       if (!innings) {
         await this.createInnings({
@@ -387,6 +413,11 @@ export class Store {
   /** Same as getMatch but takes a row lock; call inside a transaction. */
   getMatchForUpdate(id: string): Promise<MatchRow | undefined> {
     return this.get<MatchRow>("SELECT * FROM matches WHERE id = $1 FOR UPDATE", id);
+  }
+
+  /** Shared lock: holds back the next ball while a prediction is checked and saved. */
+  getMatchForShare(id: string): Promise<MatchRow | undefined> {
+    return this.get<MatchRow>("SELECT * FROM matches WHERE id = $1 FOR SHARE", id);
   }
 
   listMatches(): Promise<MatchRow[]> {
@@ -473,13 +504,15 @@ export class Store {
   }
 
   /** Start a fresh demo cycle; sequence numbers keep increasing. */
-  startNewCycle(matchId: string): Promise<MatchRow> {
+  startNewCycle(matchId: string, options: { onlyIfCompleted?: boolean } = {}): Promise<MatchRow> {
     return this.transaction(async () => {
       const match = await this.getMatchForUpdate(matchId);
       if (!match) throw new Error("Match not found");
+      // Another instance already restarted the demo.
+      if (options.onlyIfCompleted && match.status !== "completed") return match;
       const cycle = match.cycle + 1;
       await this.run(
-        `UPDATE matches SET cycle = $1, current_innings = 1, current_over = 1, status = 'live', result = NULL, sim_state = NULL, updated_at = $2 WHERE id = $3`,
+        `UPDATE matches SET cycle = $1, current_innings = 1, current_over = 1, status = 'live', previous_result = result, result = NULL, sim_state = NULL, updated_at = $2 WHERE id = $3`,
         cycle,
         new Date().toISOString(),
         matchId,
@@ -512,9 +545,9 @@ export class Store {
   async getMatchState(id: string): Promise<MatchState | null> {
     const match = await this.getMatch(id);
     if (!match) return null;
-    const [innings, lastSeq] = await Promise.all([
+    const [innings, lastBall] = await Promise.all([
       this.getInnings(id, match.cycle, match.current_innings),
-      this.maxSeq(id),
+      this.lastBallPosition(id),
     ]);
     const sim = parseSimState(match.sim_state);
     const score: Score = innings
@@ -538,9 +571,11 @@ export class Store {
       currentOver: match.current_over,
       cycle: match.cycle,
       result: match.result,
+      previousResult: match.previous_result,
+      openPrediction: openPredictionOf(match, lastBall),
       innings: innings ? mapInnings(innings) : null,
       score,
-      lastSeq,
+      lastSeq: lastBall?.seq ?? 0,
       batting: {
         striker: sim?.striker ?? null,
         nonStriker: sim?.nonStriker ?? null,
@@ -550,6 +585,14 @@ export class Store {
   }
 
   /* ── balls ── */
+
+  /** Where the latest delivery sits; tells us whether the current over has started. */
+  lastBallPosition(matchId: string): Promise<BallPosition | undefined> {
+    return this.get<BallPosition>(
+      "SELECT seq, cycle, innings, over_number AS over FROM balls WHERE match_id = $1 ORDER BY seq DESC LIMIT 1",
+      matchId,
+    );
+  }
 
   async maxSeq(matchId: string): Promise<number> {
     const row = await this.get<{ max_seq: number }>(
@@ -671,7 +714,10 @@ export class Store {
               SUM(runs_batter)::int AS runs,
               SUM(CASE WHEN extra_type IS NULL OR extra_type = 'noball' THEN 1 ELSE 0 END)::int AS balls,
               SUM(CASE WHEN runs_batter = 4 AND extra_type IS NULL THEN 1 ELSE 0 END)::int AS fours,
-              SUM(CASE WHEN runs_batter = 6 AND extra_type IS NULL THEN 1 ELSE 0 END)::int AS sixes
+              SUM(CASE WHEN runs_batter = 6 AND extra_type IS NULL THEN 1 ELSE 0 END)::int AS sixes,
+              MAX(CASE WHEN wicket = 1 AND dismissed = batter
+                       THEN CASE WHEN wicket_type = 'run out' THEN wicket_type ELSE wicket_type || ' b ' || bowler END
+                  END) AS dismissal
        FROM balls
        WHERE match_id = $1 AND cycle = $2${innings === undefined ? "" : " AND innings = $3"}
        GROUP BY batter
@@ -686,6 +732,7 @@ export class Store {
       balls: Number(row.balls),
       fours: Number(row.fours),
       sixes: Number(row.sixes),
+      dismissal: row.dismissal ?? null,
     }));
   }
 
@@ -790,18 +837,19 @@ export class Store {
     return mapPrediction(row!);
   }
 
+  /** A fan's predictions from `cycle` on, which includes one already made for the next match. */
   async getUserPredictions(
     matchId: string,
     userId: string,
     cycle: number,
-    innings: number,
+    innings?: number,
   ): Promise<Prediction[]> {
     const rows = await this.all<PredictionRow>(
-      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.match_id = $1 AND p.user_id = $2 AND p.cycle = $3 AND p.innings = $4 ORDER BY p.over_number ASC",
+      "SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id WHERE p.match_id = $1 AND p.user_id = $2 AND p.cycle >= $3 AND ($4::int IS NULL OR p.innings = $4::int) ORDER BY p.cycle ASC, p.innings ASC, p.over_number ASC",
       matchId,
       userId,
       cycle,
-      innings,
+      innings ?? null,
     );
     return rows.map(mapPrediction);
   }
@@ -905,6 +953,66 @@ export class Store {
       limit,
     );
     return rows.reverse().map(mapChat);
+  }
+
+  /* ── push subscriptions ── */
+
+  async savePushSubscription(matchId: string, sub: PushSubscriptionRow): Promise<void> {
+    await this.run(
+      `INSERT INTO push_subscriptions (endpoint, match_id, p256dh, auth, created_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (endpoint) DO UPDATE SET match_id = EXCLUDED.match_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
+      sub.endpoint,
+      matchId,
+      sub.p256dh,
+      sub.auth,
+      new Date().toISOString(),
+    );
+  }
+
+  async deletePushSubscription(endpoint: string): Promise<void> {
+    await this.run("DELETE FROM push_subscriptions WHERE endpoint = $1", endpoint);
+  }
+
+  listPushSubscriptions(matchId: string): Promise<PushSubscriptionRow[]> {
+    return this.all<PushSubscriptionRow>(
+      "SELECT endpoint, p256dh, auth FROM push_subscriptions WHERE match_id = $1",
+      matchId,
+    );
+  }
+
+  /* ── leases and persisted settings ── */
+
+  /**
+   * Take or renew a time-bound lease. Only one holder can own a name until it
+   * expires, which is how a single instance drives the demo simulator. The
+   * database clock decides expiry, so instance clock skew does not matter.
+   */
+  async acquireLease(name: string, holder: string, ttlMs: number): Promise<boolean> {
+    const row = await this.get<{ holder: string }>(
+      `INSERT INTO leases (name, holder, expires_at)
+       VALUES ($1, $2, (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint + $3::int)
+       ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+       WHERE leases.holder = EXCLUDED.holder
+          OR leases.expires_at < (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+       RETURNING holder`,
+      name,
+      holder,
+      Math.round(ttlMs),
+    );
+    return row?.holder === holder;
+  }
+
+  async releaseLease(name: string, holder: string): Promise<void> {
+    await this.run("DELETE FROM leases WHERE name = $1 AND holder = $2", name, holder);
+  }
+
+  /** Store a value once; every instance then reads the same stored value. */
+  async getOrCreateMeta(key: string, create: () => string): Promise<string> {
+    const read = () => this.get<{ value: string }>("SELECT value FROM meta WHERE key = $1", key);
+    const existing = await read();
+    if (existing) return existing.value;
+    await this.run("INSERT INTO meta (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING", key, create());
+    return (await read())!.value;
   }
 
   /* ── summaries ── */

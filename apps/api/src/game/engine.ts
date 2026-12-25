@@ -1,5 +1,6 @@
 import type { Ball, ExtraType, MatchState, Prediction } from "@krikbuzz/shared";
 import type { CommentaryService } from "../ai/commentary.js";
+import type { PushService } from "../push/push.js";
 import type { SummaryService } from "../ai/summary.js";
 import type { InningsRow, MatchRow, Store } from "../db/store.js";
 import { AppError } from "../errors.js";
@@ -23,6 +24,11 @@ export interface DeliveryOutcome {
   overCompleted: boolean;
   inningsCompleted: boolean;
   matchCompleted: boolean;
+  /** Innings number that just ended, or null. */
+  inningsEnded: number | null;
+  cycle: number;
+  /** Who faces and bowls the next ball, when the simulator knows. */
+  batting?: MatchState["batting"];
   scored: { runs: number; bucket: string; results: { userId: string; name: string; bucket: string; points: number }[] } | null;
 }
 
@@ -41,10 +47,22 @@ export class Engine {
     private readonly hub: Hub,
     private readonly commentary: CommentaryService,
     private readonly summaries: SummaryService,
+    private readonly push: PushService,
   ) {}
 
   async applyDelivery(matchId: string, input: DeliveryInput): Promise<DeliveryOutcome> {
-    const outcome = await this.store.transaction(async () => {
+    const outcome = await this.commitDelivery(matchId, input);
+    await this.announce(outcome);
+    return outcome;
+  }
+
+  /**
+   * Persist one delivery without telling anyone. Joins the caller's
+   * transaction when there is one; the caller must then `announce` after it
+   * commits, so fans never see a ball that could still roll back.
+   */
+  commitDelivery(matchId: string, input: DeliveryInput): Promise<DeliveryOutcome> {
+    return this.store.transaction(async () => {
       // Row lock serialises concurrent deliveries across API instances.
       const match = await this.store.getMatchForUpdate(matchId);
       if (!match) throw new AppError(404, "Match not found");
@@ -169,9 +187,12 @@ export class Engine {
         cycle: match.cycle,
       };
     });
+  }
 
-    // Commit is done: publish the ball first, then derived events.
-    this.hub.publish(matchId, { type: "ball", ...outcome.ball });
+  /** Broadcast a committed delivery: the ball first, then derived events. */
+  async announce(outcome: DeliveryOutcome): Promise<void> {
+    const matchId = outcome.ball.matchId;
+    this.hub.publish(matchId, { type: "ball", ...outcome.ball, ...(outcome.batting ? { batting: outcome.batting } : {}) });
 
     if (outcome.scored && outcome.scored.results.length > 0) {
       this.hub.publish(matchId, {
@@ -206,8 +227,7 @@ export class Engine {
 
     // Commentary is generated after the ball is already on the wire.
     this.commentary.enqueue(outcome.ball);
-
-    return outcome;
+    if (outcome.ball.wicket) this.push.notifyWicket(outcome.ball);
   }
 
   private async computeResult(
@@ -238,7 +258,7 @@ export class Engine {
 
   /** Loop the demo: keep seq increasing, start a new cycle. */
   async resetCycle(matchId: string): Promise<MatchState> {
-    const match = await this.store.startNewCycle(matchId);
+    const match = await this.store.startNewCycle(matchId, { onlyIfCompleted: true });
     const state = await this.store.getMatchState(matchId);
     if (!state) throw new AppError(404, "Match not found");
     this.hub.publish(matchId, { type: "match_reset", matchId, cycle: match.cycle, state });

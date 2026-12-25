@@ -10,7 +10,7 @@ export function registerSimulateRoutes(app: FastifyInstance, ctx: AppContext): v
    */
   app.post(
     "/api/matches/:id/simulate",
-    { preHandler: guards.requireAdmin },
+    { onRequest: guards.requireAdmin },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const body = (request.body ?? {}) as { count?: unknown };

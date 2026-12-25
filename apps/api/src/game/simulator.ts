@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
 import type { Ball, ExtraType } from "@krikbuzz/shared";
 import type { InningsRow, MatchRow, Store } from "../db/store.js";
-import type { DeliveryInput, Engine } from "./engine.js";
+import type { DeliveryInput, DeliveryOutcome, Engine } from "./engine.js";
 import { parseSimState, type SimState } from "./sim-state.js";
 import { squadFor } from "./teams.js";
 
-const RESET_DELAY_MS = 8000;
+/** Slack on top of the ball interval before another instance may take over. */
+const LEASE_GRACE_MS = 2500;
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -34,12 +36,12 @@ export interface StepResult {
 /**
  * Drives the always-live `demo` match. One ball every `intervalMs` (2s by
  * default, well inside the 3s requirement), two innings per cycle, and a new
- * cycle after a short break — sequence numbers keep increasing forever.
+ * match on the very next tick — sequence numbers keep increasing forever.
  */
 export class Simulator {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
-  private resetAt: number | null = null;
+  private readonly instanceId = randomUUID();
   private readonly matchId: string;
   /** In-process mutex: timer ticks and admin `step()` never interleave. */
   private chain: Promise<void> = Promise.resolve();
@@ -54,6 +56,10 @@ export class Simulator {
     this.matchId = matchId;
   }
 
+  private get leaseName(): string {
+    return `simulator:${this.matchId}`;
+  }
+
   get isRunning(): boolean {
     return this.running;
   }
@@ -65,10 +71,15 @@ export class Simulator {
   }
 
   async stop(): Promise<void> {
+    const wasRunning = this.running;
     this.running = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     await (this.inFlight ?? Promise.resolve());
+    if (wasRunning) {
+      // Hand over straight away instead of making others wait for expiry.
+      await this.store.releaseLease(this.leaseName, this.instanceId).catch(() => undefined);
+    }
   }
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -80,14 +91,19 @@ export class Simulator {
     return next;
   }
 
+  /**
+   * Fixed-rate schedule: time spent on the database comes out of the wait, so
+   * a slow round trip does not stretch the gap between balls.
+   */
   private schedule(delayMs: number): void {
     if (!this.running) return;
     this.timer = setTimeout(() => {
       this.timer = null;
       if (!this.running) return;
+      const startedAt = Date.now();
       const run: Promise<void> = this.exclusive(() => this.tick()).finally(() => {
         this.inFlight = null;
-        this.schedule(this.intervalMs);
+        this.schedule(Math.max(50, this.intervalMs - (Date.now() - startedAt)));
       });
       this.inFlight = run;
     }, delayMs);
@@ -96,26 +112,23 @@ export class Simulator {
 
   private async tick(): Promise<void> {
     try {
-      const match = await this.store.getMatch(this.matchId);
-      if (!match) return;
-
-      if (match.status === "completed") {
-        if (this.resetAt === null) {
-          this.resetAt = Date.now() + RESET_DELAY_MS;
-          return;
-        }
-        if (Date.now() >= this.resetAt) {
-          await this.engine.resetCycle(this.matchId);
-          this.resetAt = null;
-        }
+      // With several API instances only the lease holder bowls; if it dies the
+      // lease expires and another instance takes over from the stored state.
+      if (!(await this.store.acquireLease(this.leaseName, this.instanceId, this.intervalMs + LEASE_GRACE_MS))) {
         return;
       }
-
-      this.resetAt = null;
-      await this.stepOnce();
+      await this.bowlNext();
     } catch (error) {
       console.error("[simulator] tick failed", error);
     }
+  }
+
+  /** Bowl one ball, starting the next demo match first if this one is over. */
+  private async bowlNext(): Promise<Ball | null> {
+    const match = await this.store.getMatch(this.matchId);
+    if (!match) return null;
+    if (match.status === "completed") await this.engine.resetCycle(this.matchId);
+    return this.stepOnce();
   }
 
   /**
@@ -127,15 +140,7 @@ export class Simulator {
       const balls: Ball[] = [];
       const target = Math.max(1, Math.min(count, 600));
       for (let i = 0; i < target; i += 1) {
-        let match = await this.store.getMatch(this.matchId);
-        if (!match) break;
-        if (match.status === "completed") {
-          await this.engine.resetCycle(this.matchId);
-          this.resetAt = null;
-          match = await this.store.getMatch(this.matchId);
-          if (!match) break;
-        }
-        const ball = await this.stepOnce();
+        const ball = await this.bowlNext();
         if (!ball) break;
         balls.push(ball);
       }
@@ -212,48 +217,65 @@ export class Simulator {
     };
   }
 
+  /**
+   * One delivery plus the batting/bowling state it leads to, in a single
+   * transaction under the match row lock. A crash cannot leave the two out of
+   * step, and an admin's /simulate on another instance cannot interleave.
+   */
   private async stepOnce(): Promise<Ball | null> {
-    const match = await this.store.getMatch(this.matchId);
-    if (!match || match.status === "completed") return null;
-    const innings = await this.store.getInnings(this.matchId, match.cycle, match.current_innings);
-    if (!innings || innings.status !== "live") return null;
+    const outcome = await this.store.transaction(async () => {
+      const match = await this.store.getMatchForUpdate(this.matchId);
+      if (!match || match.status === "completed") return null;
+      const innings = await this.store.getInnings(this.matchId, match.cycle, match.current_innings);
+      if (!innings || innings.status !== "live") return null;
 
-    let sim = parseSimState(match.sim_state);
-    if (!sim || sim.cycle !== match.cycle || sim.innings !== match.current_innings) {
-      sim = await this.initSimState(match, innings);
-    }
-
-    const seq = (await this.store.maxSeq(this.matchId)) + 1;
-    const delivery = this.nextDelivery(sim, match, seq);
-    const outcome = await this.engine.applyDelivery(this.matchId, delivery);
-
-    if (outcome.matchCompleted || outcome.inningsCompleted) {
-      // Next innings/cycle initialises a fresh batting card on the next ball.
-      await this.store.setSimState(this.matchId, null);
-      return outcome.ball;
-    }
-
-    const ball = outcome.ball;
-
-    if (ball.wicket) {
-      const nextBatter = sim.battingOrder[sim.nextBatterIndex];
-      if (nextBatter) {
-        sim.striker = nextBatter;
-        sim.nextBatterIndex += 1;
+      let sim = parseSimState(match.sim_state);
+      if (!sim || sim.cycle !== match.cycle || sim.innings !== match.current_innings) {
+        sim = await this.initSimState(match, innings);
       }
-    } else if (ball.totalRuns % 2 === 1 && ball.extraType !== "wide") {
-      // Odd runs (including no-ball runs) change ends. Wides do not.
-      [sim.striker, sim.nonStriker] = [sim.nonStriker, sim.striker];
-    }
 
-    if (outcome.overCompleted) {
-      // End of over: change ends and hand the ball to the next bowler.
-      [sim.striker, sim.nonStriker] = [sim.nonStriker, sim.striker];
-      sim.bowlerIndex = (sim.bowlerIndex + 1) % sim.bowlingAttack.length;
-      sim.bowler = sim.bowlingAttack[sim.bowlerIndex]!;
-    }
-
-    await this.store.setSimState(this.matchId, sim);
-    return ball;
+      const seq = (await this.store.maxSeq(this.matchId)) + 1;
+      const result = await this.engine.commitDelivery(this.matchId, this.nextDelivery(sim, match, seq));
+      // The next innings or match initialises a fresh batting card.
+      const ended = result.matchCompleted || result.inningsCompleted;
+      const next = ended ? null : advance(sim, result);
+      await this.store.setSimState(this.matchId, next);
+      return {
+        ...result,
+        batting: {
+          striker: next?.striker ?? null,
+          nonStriker: next?.nonStriker ?? null,
+          bowler: next?.bowler ?? null,
+        },
+      };
+    });
+    if (!outcome) return null;
+    await this.engine.announce(outcome);
+    return outcome.ball;
   }
+}
+
+/** Who is on strike and who bowls after a delivery. */
+function advance(sim: SimState, { ball, overCompleted }: DeliveryOutcome): SimState {
+  const next = { ...sim };
+  const changeEnds = () => {
+    [next.striker, next.nonStriker] = [next.nonStriker, next.striker];
+  };
+  if (ball.wicket) {
+    const nextBatter = next.battingOrder[next.nextBatterIndex];
+    if (nextBatter) {
+      next.striker = nextBatter;
+      next.nextBatterIndex += 1;
+    }
+  } else if (ball.runs % 2 === 1) {
+    // Only runs the batters actually ran change ends; the penalty run for a
+    // wide or no-ball does not.
+    changeEnds();
+  }
+  if (overCompleted) {
+    changeEnds();
+    next.bowlerIndex = (next.bowlerIndex + 1) % next.bowlingAttack.length;
+    next.bowler = next.bowlingAttack[next.bowlerIndex]!;
+  }
+  return next;
 }

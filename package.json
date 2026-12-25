@@ -18,6 +18,7 @@
     "typecheck": "pnpm -r typecheck",
     "smoke": "node scripts/smoke.mjs",
     "smoke:50": "node scripts/fanout-50.mjs",
+    "check:live": "node scripts/live-check.mjs",
     "keepalive": "node scripts/keepalive.mjs"
   },
   "devDependencies": {

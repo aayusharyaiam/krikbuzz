@@ -10,6 +10,8 @@ export interface Bus {
   close(): Promise<void>;
 }
 
+const CHANNEL_PREFIX = "krikbuzz:match:";
+
 /** Single-process fan-out. Publishing delivers synchronously to local handlers. */
 export class MemoryBus implements Bus {
   readonly mode = "memory" as const;
@@ -47,11 +49,11 @@ export class MemoryBus implements Bus {
   }
 }
 
-interface RedisLike {
+export interface RedisLike {
   publish(channel: string, message: string): Promise<number>;
-  subscribe(channel: string): Promise<unknown>;
-  unsubscribe(channel: string): Promise<unknown>;
-  on(event: string, listener: (...args: string[]) => void): unknown;
+  psubscribe(pattern: string): Promise<unknown>;
+  eval(script: string, keyCount: number, ...args: (string | number)[]): Promise<unknown>;
+  on(event: string, listener: (...args: never[]) => void): unknown;
   quit(): Promise<unknown>;
   disconnect(): void;
 }
@@ -66,15 +68,14 @@ export class RedisBus implements Bus {
   readonly mode = "redis" as const;
   private readonly instanceId = randomUUID();
   private readonly handlers = new Map<string, Set<MessageHandler>>();
-  private readonly channels = new Set<string>();
+  private lastWarning = 0;
 
   constructor(
-    private readonly pub: RedisLike,
+    readonly pub: RedisLike,
     private readonly sub: RedisLike,
   ) {
-    this.sub.on("message", (channel: string, payload: string) => {
-      const matchId = channel.startsWith("krikbuzz:match:") ? channel.slice("krikbuzz:match:".length) : null;
-      if (!matchId) return;
+    this.sub.on("pmessage", (_pattern: string, channel: string, payload: string) => {
+      const matchId = channel.slice(CHANNEL_PREFIX.length);
       try {
         const envelope = JSON.parse(payload) as { origin?: string; message?: WsMessage };
         if (!envelope.message || envelope.origin === this.instanceId) return;
@@ -85,8 +86,18 @@ export class RedisBus implements Bus {
     });
   }
 
-  private channel(matchId: string): string {
-    return `krikbuzz:match:${matchId}`;
+  /**
+   * One pattern subscription for the life of the process. Subscribing per match
+   * on the first fan's arrival would lose balls published while it was pending.
+   */
+  async start(): Promise<void> {
+    await this.sub.psubscribe(`${CHANNEL_PREFIX}*`);
+  }
+
+  private warn(message: string, error: unknown): void {
+    if (Date.now() - this.lastWarning < 30_000) return;
+    this.lastWarning = Date.now();
+    console.error(`[bus] ${message}`, (error as Error).message);
   }
 
   private dispatchLocal(matchId: string, message: WsMessage): void {
@@ -105,8 +116,10 @@ export class RedisBus implements Bus {
     // Serve local sockets first so a Redis hiccup can never delay them.
     this.dispatchLocal(matchId, message);
     const envelope = JSON.stringify({ origin: this.instanceId, message });
-    void this.pub.publish(this.channel(matchId), envelope).catch((error: unknown) => {
-      console.error("[bus] redis publish failed; served locally only", error);
+    void this.pub.publish(`${CHANNEL_PREFIX}${matchId}`, envelope).catch((error: unknown) => {
+      // Fans on other instances recover this ball from the database when the
+      // next one shows them a gap.
+      this.warn("redis publish failed; served locally only:", error);
     });
   }
 
@@ -117,27 +130,18 @@ export class RedisBus implements Bus {
       this.handlers.set(matchId, set);
     }
     set.add(handler);
-    if (!this.channels.has(matchId)) {
-      this.channels.add(matchId);
-      void this.sub.subscribe(this.channel(matchId)).catch((error: unknown) => {
-        console.error("[bus] redis subscribe failed", error);
-      });
-    }
     return () => {
       const current = this.handlers.get(matchId);
       if (!current) return;
       current.delete(handler);
       if (current.size === 0) {
         this.handlers.delete(matchId);
-        this.channels.delete(matchId);
-        void this.sub.unsubscribe(this.channel(matchId)).catch(() => undefined);
       }
     };
   }
 
   async close(): Promise<void> {
     this.handlers.clear();
-    this.channels.clear();
     try {
       await this.pub.quit();
     } catch {
@@ -151,35 +155,36 @@ export class RedisBus implements Bus {
   }
 }
 
+/**
+ * With REDIS_URL set we always return a RedisBus, even if Redis is down at
+ * boot: ioredis keeps reconnecting and re-subscribes by itself, so an instance
+ * that started during an outage still joins the others afterwards.
+ */
 export async function createBus(redisUrl: string): Promise<Bus> {
   if (!redisUrl) return new MemoryBus();
-  try {
-    const { default: Redis } = await import("ioredis");
-    const options = {
-      lazyConnect: false,
-      maxRetriesPerRequest: 2,
-      connectTimeout: 1500,
-      retryStrategy: (times: number) => Math.min(times * 200, 2000),
-    };
-    const pub = new Redis(redisUrl, options) as unknown as RedisLike;
-    const sub = (pub as unknown as { duplicate(): RedisLike }).duplicate();
-    const timeout = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error("Redis connection timed out")), 2000).unref();
+  const { default: Redis } = await import("ioredis");
+  const pub = new Redis(redisUrl, {
+    maxRetriesPerRequest: 1,
+    connectTimeout: 3000,
+    retryStrategy: (times: number) => Math.min(times * 200, 2000),
+  });
+  // The subscriber waits for Redis for as long as it takes.
+  const sub = pub.duplicate({ maxRetriesPerRequest: null });
+  let lastLog = 0;
+  for (const client of [pub, sub]) {
+    client.on("error", (error: Error) => {
+      if (Date.now() - lastLog < 30_000) return;
+      lastLog = Date.now();
+      console.warn(`[bus] Redis error (${error.message}); serving this instance's fans locally until it returns.`);
     });
-    await Promise.race([
-      Promise.all([
-        (pub as unknown as { ping(): Promise<string> }).ping(),
-        (sub as unknown as { ping(): Promise<string> }).ping(),
-      ]),
-      timeout,
-    ]);
-    console.log("[bus] Redis pub/sub enabled");
-    return new RedisBus(pub, sub);
-  } catch (error) {
-    console.warn(
-      `[bus] Redis unavailable (${(error as Error).message}); using in-process fan-out. ` +
-        "Run one instance or fix REDIS_URL to scale out.",
-    );
-    return new MemoryBus();
   }
+  const bus = new RedisBus(pub as unknown as RedisLike, sub as unknown as RedisLike);
+  const subscribed = bus.start().then(
+    () => {
+      console.log("[bus] Redis pub/sub enabled");
+    },
+    () => undefined,
+  );
+  await Promise.race([subscribed, new Promise<void>((resolve) => setTimeout(resolve, 3000).unref())]);
+  return bus;
 }

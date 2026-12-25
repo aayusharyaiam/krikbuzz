@@ -4,7 +4,10 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { Store } from "../db/store.js";
 import type { ClientSink, Hub } from "./hub.js";
 
-const BACKLOG_BATCH = 100;
+const BACKLOG_BATCH = 200;
+const MAX_PENDING = 5000;
+/** Kept well under the hub's slow-client limit so a long replay is not mistaken for one. */
+const REPLAY_BUFFER_BYTES = 128 * 1024;
 
 export interface WsQuery {
   matchId: string | null;
@@ -21,18 +24,28 @@ export function parseWsQuery(rawUrl: string | undefined): WsQuery {
 }
 
 /**
- * Socket wrapper that buffers hub messages while the reconnect backlog is
- * being flushed, so a client always receives missed balls (in order) and only
- * then live ones. Also used by the hub to detect slow consumers.
+ * Socket wrapper that owns the ordering guarantee: every ball after the
+ * client's seq, exactly once, in order.
+ *
+ * Hub messages are queued while missed balls are read from the database, then
+ * flushed. Balls the replay already covered are dropped. If a live ball ever
+ * skips ahead (a dropped Redis message, say) the client goes back to replaying
+ * from the database, so a hole is repaired instead of delivered.
  */
 class LiveClient implements ClientSink {
-  private ready = false;
-  private pending: string[] = [];
+  private replaying = true;
+  private pending: { data: string; ballSeq?: number }[] = [];
   private closed = false;
 
-  constructor(private readonly ws: WebSocket) {
+  constructor(
+    private readonly ws: WebSocket,
+    private readonly matchId: string,
+    private readonly store: Store,
+    private lastSeq: number,
+  ) {
     ws.on("close", () => {
       this.closed = true;
+      this.pending = [];
     });
   }
 
@@ -44,31 +57,70 @@ class LiveClient implements ClientSink {
     return this.ws.bufferedAmount;
   }
 
-  /** Called by the hub. Queues while the backlog is still being sent. */
-  send(data: string): void {
-    if (!this.ready) {
-      // Bound the buffer; the hub closes clients that are already slow.
-      if (this.pending.length < 10_000) this.pending.push(data);
+  /** Called by the hub for every live message. */
+  send(data: string, ballSeq?: number): void {
+    if (this.replaying) {
+      if (this.pending.length >= MAX_PENDING) {
+        this.close(1013, "Replay too slow; reconnect with since");
+        return;
+      }
+      this.pending.push({ data, ballSeq });
       return;
     }
-    if (this.isOpen()) this.ws.send(data);
+    if (ballSeq !== undefined) {
+      if (ballSeq <= this.lastSeq) return;
+      if (ballSeq > this.lastSeq + 1) {
+        this.replaying = true;
+        this.pending.push({ data, ballSeq });
+        this.replay().catch((error) => {
+          console.error("[ws] gap repair failed", error);
+          this.close(1011, "Replay failed");
+        });
+        return;
+      }
+      this.lastSeq = ballSeq;
+    }
+    this.write(data);
   }
 
-  /** Send directly, bypassing the pending queue (backlog + hello only). */
-  sendDirect(data: string): void {
-    if (this.isOpen()) this.ws.send(data);
+  /** Greet the client, then replay everything after its seq. */
+  async start(): Promise<void> {
+    const state = await this.store.getMatchState(this.matchId);
+    if (!state) return;
+    // A seq from the future means the client outlived a database reset. Start
+    // it from here rather than withholding balls until the count catches up.
+    this.lastSeq = Math.min(this.lastSeq, state.lastSeq);
+    this.write(JSON.stringify({ type: "hello", matchId: this.matchId, seq: state.lastSeq, state }));
+    await this.replay();
   }
 
-  /** Flush live messages queued during the backlog. */
-  markReady(): void {
-    if (this.ready || !this.isOpen()) return;
-    this.ready = true;
+  private async replay(): Promise<void> {
+    for (;;) {
+      const batch = await this.store.listBallsSince(this.matchId, this.lastSeq, BACKLOG_BATCH);
+      if (!this.isOpen()) return;
+      for (const ball of batch) {
+        this.write(JSON.stringify({ type: "ball", ...ball }));
+        this.lastSeq = ball.seq;
+      }
+      if (batch.length < BACKLOG_BATCH) break;
+      await this.drained();
+    }
+    this.replaying = false;
     const queued = this.pending;
     this.pending = [];
-    for (const data of queued) {
-      if (!this.isOpen()) break;
-      this.ws.send(data);
+    // send() may switch back to replaying; it then re-queues the remainder.
+    for (const { data, ballSeq } of queued) this.send(data, ballSeq);
+  }
+
+  /** Let a long replay leave the socket buffer before queueing more of it. */
+  private async drained(): Promise<void> {
+    while (this.isOpen() && this.ws.bufferedAmount > REPLAY_BUFFER_BYTES) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
+  }
+
+  private write(data: string): void {
+    if (this.isOpen()) this.ws.send(data);
   }
 
   close(code: number, reason: string): void {
@@ -99,8 +151,7 @@ function rejectUpgrade(socket: Duplex, status: string): void {
  *
  * Reconnect replay is race-free: the client is registered with the hub
  * *before* the backlog is read, so live balls arriving during the async
- * backlog send are queued and flushed after it. Sequence numbers let the
- * client drop anything it already has.
+ * backlog send are queued and flushed after it, minus any the replay covered.
  */
 export function attachWebSocket(server: HttpServer, store: Store, hub: Hub): WsHandle {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
@@ -136,7 +187,7 @@ export function attachWebSocket(server: HttpServer, store: Store, hub: Hub): WsH
   };
 
   const handleConnection = (ws: WebSocket, matchId: string, since: number): void => {
-    const client = new LiveClient(ws);
+    const client = new LiveClient(ws, matchId, store, since);
     const isAlive = { value: true };
     ws.on("pong", () => {
       isAlive.value = true;
@@ -156,31 +207,7 @@ export function attachWebSocket(server: HttpServer, store: Store, hub: Hub): WsH
       }
     });
 
-    void (async () => {
-      const [state, latestSeq] = await Promise.all([
-        store.getMatchState(matchId),
-        store.maxSeq(matchId),
-      ]);
-      if (!client.isOpen()) return;
-      client.sendDirect(JSON.stringify({ type: "hello", matchId, seq: latestSeq, state }));
-
-      // Snapshot the backlog. Live balls published while we yield between
-      // batches are captured by hub -> client.pending.
-      const backlog = await store.listBallsSince(matchId, since);
-      for (let index = 0; index < backlog.length; index += BACKLOG_BATCH) {
-        if (!client.isOpen()) return;
-        const batch = backlog.slice(index, index + BACKLOG_BATCH);
-        for (const ball of batch) {
-          client.sendDirect(JSON.stringify({ type: "ball", ...ball }));
-        }
-        if (index + BACKLOG_BATCH < backlog.length) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-      }
-
-      if (!client.isOpen()) return;
-      client.markReady();
-    })().catch((error) => {
+    client.start().catch((error) => {
       console.error("[ws] backlog replay failed", error);
       hub.remove(matchId, client);
       client.close(1011, "Replay failed");

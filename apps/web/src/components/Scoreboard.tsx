@@ -141,8 +141,10 @@ export function Scoreboard({ state, balls, offline, savedAt, connection, compact
       {state.result ? (
         <p className="scoreboard__result" role="status">
           🏆 {state.result}
-          <span className="scoreboard__result-note"> A new demo innings starts in a few seconds.</span>
+          <span className="scoreboard__result-note"> The next demo match starts with the next ball.</span>
         </p>
+      ) : state.previousResult && !compact ? (
+        <p className="scoreboard__previous">Last match: {state.previousResult}</p>
       ) : null}
 
       <div className="scoreboard__over">

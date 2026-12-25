@@ -960,6 +960,23 @@ button:disabled {
   font-size: 0.9375rem;
 }
 
+.scoreboard__previous {
+  color: var(--text-soft);
+  font-size: 0.8125rem;
+}
+
+.chip-btn[aria-pressed="true"] {
+  border-color: var(--lime);
+  color: var(--lime);
+}
+
+.dismissal {
+  display: block;
+  color: var(--text-soft);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
 .scoreboard__result-note {
   font-weight: 500;
   color: var(--text-soft);

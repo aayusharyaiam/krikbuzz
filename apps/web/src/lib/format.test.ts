@@ -5,6 +5,7 @@ import {
   chaseText,
   formatDecimal,
   openOverFor,
+  stateAfterBall,
   predictionOutcomeClass,
   predictionOutcomeLabel,
   timeAgo,
@@ -41,6 +42,8 @@ function state(overrides: Partial<MatchState> = {}): MatchState {
     currentOver: 13,
     cycle: 1,
     result: null,
+    previousResult: null,
+    openPrediction: { cycle: 1, innings: 2, over: 13 },
     innings: innings(),
     score: { runs: 120, wickets: 3, overs: "12.0", legalBalls: 72, runRate: 10 },
     lastSeq: 120,
@@ -84,33 +87,53 @@ describe("time formatting", () => {
 });
 
 describe("openOverFor", () => {
-  it("opens the current over at the start of an over", () => {
-    const info = openOverFor(state({ currentOver: 4, innings: innings({ legalBalls: 18 }) }), innings({ legalBalls: 18 }));
-    expect(info).toMatchObject({ open: true, over: 4, startsNext: false });
+  it("describes an over that has not started", () => {
+    const info = openOverFor(state());
+    expect(info).toMatchObject({ innings: 2, over: 13 });
+    expect(info.reason).toContain("hasn't started");
   });
 
-  it("opens the next over while the current over is in progress", () => {
-    const midway = state({ currentOver: 13, innings: innings({ legalBalls: 73 }) });
-    const info = openOverFor(midway, midway.innings);
-    expect(info).toMatchObject({ open: true, over: 14, startsNext: true });
-    expect(info.reason).toContain("Open until over 13 ends");
-    // At the start of over 13 the current over itself is open.
-    expect(openOverFor(state(), innings())).toMatchObject({ open: true, over: 13, startsNext: false });
+  it("describes the next over while one is in progress", () => {
+    const info = openOverFor(state({ openPrediction: { cycle: 1, innings: 2, over: 14 } }));
+    expect(info).toMatchObject({ over: 14 });
+    expect(info.reason).toContain("Open while over 13 is bowled");
   });
 
-  it("closes predictions when the innings or match is over", () => {
-    expect(openOverFor(state({ status: "completed" }), innings()).open).toBe(false);
-    expect(openOverFor(state({ innings: innings({ status: "completed" }) }), innings({ status: "completed" })).open).toBe(false);
-    expect(openOverFor(state({ innings: null }), null).over).toBeNull();
-  });
-
-  it("closes when there are no overs left to predict", () => {
-    const finalOver = state({ currentOver: 20, formatOvers: 20, innings: innings({ legalBalls: 117 }) });
-    expect(openOverFor(finalOver, finalOver.innings)).toMatchObject({ open: false, over: null });
-    const afterEnd = state({ currentOver: 21, formatOvers: 20, innings: innings({ legalBalls: 120 }) });
-    expect(openOverFor(afterEnd, afterEnd.innings).open).toBe(false);
+  it("points at the next match when this one is ending", () => {
+    const info = openOverFor(state({ openPrediction: { cycle: 2, innings: 1, over: 1 } }));
+    expect(info).toMatchObject({ cycle: 2, innings: 1, over: 1 });
+    expect(info.reason).toContain("next match");
   });
 });
+
+describe("stateAfterBall", () => {
+  const after = (overrides: Partial<Ball>) =>
+    stateAfterBall(state(), { ...ball, innings: 2, over: 13, ...overrides }).openPrediction;
+
+  it("locks the over on its first delivery, even a wide", () => {
+    expect(after({ legal: false, extraType: "wide", ballInOver: 0 })).toEqual({ cycle: 1, innings: 2, over: 14 });
+    expect(after({ legal: true, ballInOver: 1 })).toEqual({ cycle: 1, innings: 2, over: 14 });
+  });
+
+  it("keeps the next over open between overs", () => {
+    expect(after({ legal: true, ballInOver: 6 })).toEqual({ cycle: 1, innings: 2, over: 14 });
+    // A wide after the fifth legal ball does not end the over.
+    expect(after({ legal: false, extraType: "wide", ballInOver: 5 })).toEqual({ cycle: 1, innings: 2, over: 14 });
+  });
+
+  it("offers the chase during the last over of the first innings, and the next match in the last of all", () => {
+    expect(after({ innings: 1, over: 20, ballInOver: 2 })).toEqual({ cycle: 1, innings: 2, over: 1 });
+    expect(after({ innings: 2, over: 20, ballInOver: 2 })).toEqual({ cycle: 2, innings: 1, over: 1 });
+  });
+});
+
+const ball: Ball = {
+  matchId: "demo", seq: 121, cycle: 1, innings: 2, over: 13, ballInOver: 1, legal: true,
+  batter: "V Kohli", bowler: "P Cummins", runs: 0, extras: 0, extraType: null, totalRuns: 0,
+  wicket: false, wicketType: null, dismissed: null,
+  score: { runs: 120, wickets: 3, overs: "12.1", legalBalls: 73, runRate: 9.86 },
+  commentary: null, commentarySource: null, createdAt: new Date(0).toISOString(),
+};
 
 describe("prediction outcome labels", () => {
   it("maps points to labels and pill classes", () => {
@@ -163,6 +186,7 @@ describe("ballAnnouncement", () => {
     dismissed: null,
     score: { runs: 20, wickets: 2, overs: "2.0", legalBalls: 12, runRate: 10 },
     commentary: null,
+    commentarySource: null,
     createdAt: "2026-12-21T00:00:00.000Z",
   };
 

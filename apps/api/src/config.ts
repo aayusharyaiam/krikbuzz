@@ -26,6 +26,9 @@ const bool = (value: string | undefined, fallback: boolean): boolean => {
   return !["off", "false", "0", "no"].includes(value.toLowerCase());
 };
 
+/** Well-known development credentials must never protect a public deployment. */
+const production = process.env.NODE_ENV === "production";
+
 export const config = {
   env: process.env.NODE_ENV ?? "development",
   port: num(process.env.PORT, 4000),
@@ -34,15 +37,18 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL?.trim() ?? "",
   /** Embedded PGlite data directory used when DATABASE_URL is not set. ":memory:" for ephemeral. */
   pglitePath: process.env.PGLITE_PATH?.trim() || path.join(packageRoot, "data", "pglite"),
-  jwtSecret: process.env.JWT_SECRET ?? "krikbuzz-dev-secret-change-me",
+  /** Empty in production when unset: the app then creates one and stores it in the database. */
+  jwtSecret: process.env.JWT_SECRET?.trim() || (production ? "" : "krikbuzz-dev-secret-change-me"),
   jwtTtlSeconds: num(process.env.JWT_TTL_SECONDS, 60 * 60 * 24 * 7),
   admin: {
     email: (process.env.ADMIN_EMAIL ?? "admin@krikbuzz.dev").trim().toLowerCase(),
-    password: process.env.ADMIN_PASSWORD ?? "admin12345",
+    password: process.env.ADMIN_PASSWORD?.trim() || (production ? "" : "admin12345"),
     name: process.env.ADMIN_NAME ?? "Match Admin",
   },
   simulator: bool(process.env.SIMULATOR, true),
   ballIntervalMs: Math.max(500, num(process.env.BALL_INTERVAL_MS, 2000)),
+  /** Contact address sent to push services, as the Web Push spec asks. */
+  pushContact: process.env.PUSH_CONTACT?.trim() || process.env.RENDER_EXTERNAL_URL?.trim() || "https://example.com",
   redisUrl: process.env.REDIS_URL?.trim() ?? "",
   corsOrigin: process.env.CORS_ORIGIN ?? "*",
   webDist: process.env.WEB_DIST?.trim() || path.resolve(packageRoot, "../web/dist"),
@@ -59,11 +65,10 @@ export const config = {
     timeoutMs: num(process.env.LLM_TIMEOUT_MS, 12_000),
     cooldownMs: Math.max(1000, num(process.env.LLM_COOLDOWN_MS, 60_000)),
     /**
-     * Minimum spacing between routine background LLM calls (per-ball
-     * commentary and innings summaries). Keeps free-tier quota available for
-     * interactive Ask and chat moderation. 0 disables rationing.
+     * Pause between per-ball commentary calls. Each call covers every ball
+     * bowled since the last one, and none are made while nobody is watching.
      */
-    backgroundIntervalMs: Math.max(0, num(process.env.LLM_BACKGROUND_INTERVAL_MS, 120_000)),
+    commentaryIntervalMs: Math.max(0, num(process.env.LLM_COMMENTARY_INTERVAL_MS, 10_000)),
     groqKey: process.env.GROQ_API_KEY?.trim() ?? "",
     openrouterKey: process.env.OPENROUTER_API_KEY?.trim() ?? "",
     geminiKey: process.env.GEMINI_API_KEY?.trim() ?? "",

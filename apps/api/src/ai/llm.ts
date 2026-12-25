@@ -4,10 +4,12 @@ export interface LlmOptions {
   maxTokens?: number;
   temperature?: number;
   /**
-   * Routine calls (per-ball commentary, innings summaries) are rationed so
-   * free-tier quota stays available for interactive Ask and moderation.
+   * Per-ball commentary. With several providers it stays off the primary one,
+   * whose free quota is then kept for moderation, Ask and summaries.
    */
   background?: boolean;
+  /** Shorter limit for calls a fan is waiting on. */
+  timeoutMs?: number;
 }
 
 export interface LlmClient {
@@ -251,7 +253,10 @@ export class HttpLlmClient implements LlmClient {
   async complete(system: string, user: string, options: LlmOptions = {}): Promise<string | null> {
     if (this.now() < this.cooldownUntil) return null;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(),
+      Math.min(this.timeoutMs, options.timeoutMs ?? this.timeoutMs),
+    );
     timer.unref?.();
     try {
       if (this.resolved.provider === "gemini") {
@@ -271,8 +276,10 @@ export class HttpLlmClient implements LlmClient {
         }
         this.logFailure(error.message);
       } else {
-        // Network error or timeout: brief cooldown, then try again later.
-        this.setCooldown(Math.min(this.cooldownMs, 10_000));
+        // A fan's short deadline passing says little about the provider, so do
+        // not bench it for everyone. A full timeout or network error does.
+        const impatient = controller.signal.aborted && (options.timeoutMs ?? Infinity) < this.timeoutMs;
+        if (!impatient) this.setCooldown(Math.min(this.cooldownMs, 10_000));
         this.logFailure(error instanceof Error ? error.message : String(error));
       }
       return null;
@@ -292,7 +299,6 @@ export class HttpLlmClient implements LlmClient {
       authorization: `Bearer ${this.resolved.key}`,
     };
     if (this.resolved.provider === "openrouter") {
-      headers["http-referer"] = "https://krikbuzz.live";
       headers["x-title"] = "Krikbuzz Live";
     }
     const reasoningModel =
@@ -389,45 +395,13 @@ export class FallbackLlmClient implements LlmClient {
   }
 
   async complete(system: string, user: string, options?: LlmOptions): Promise<string | null> {
-    for (const client of this.clients) {
+    const clients = options?.background && this.clients.length > 1 ? this.clients.slice(1) : this.clients;
+    for (const client of clients) {
       if (!client.enabled) continue;
       const result = await client.complete(system, user, options);
       if (result && result.trim().length > 0) return result;
     }
     return null;
-  }
-}
-
-/**
- * Rations routine background calls (per-ball commentary, summaries) to at most
- * one per `minBackgroundIntervalMs`, returning null in between so callers use
- * their grounded templates. Interactive calls (Ask, moderation) are never
- * rationed here. This keeps free-tier quota for the features users trigger.
- */
-export class BudgetedLlmClient implements LlmClient {
-  readonly enabled: boolean;
-  readonly provider: string;
-  readonly model: string;
-  private lastBackgroundAt = Number.NEGATIVE_INFINITY;
-
-  constructor(
-    private readonly inner: LlmClient,
-    private readonly minBackgroundIntervalMs: number,
-    private readonly now: () => number = Date.now,
-  ) {
-    this.enabled = inner.enabled;
-    this.provider = inner.provider;
-    this.model = inner.model;
-  }
-
-  async complete(system: string, user: string, options: LlmOptions = {}): Promise<string | null> {
-    if (!this.inner.enabled) return null;
-    if (options.background && this.minBackgroundIntervalMs > 0) {
-      const current = this.now();
-      if (current - this.lastBackgroundAt < this.minBackgroundIntervalMs) return null;
-      this.lastBackgroundAt = current;
-    }
-    return this.inner.complete(system, user, options);
   }
 }
 
@@ -449,21 +423,7 @@ export function createLlm(cfg: AppConfig["llm"]): LlmClient {
     (provider) =>
       new HttpLlmClient(provider, { timeoutMs: cfg.timeoutMs, cooldownMs: cfg.cooldownMs }),
   );
-  const base = clients.length === 1 ? clients[0]! : new FallbackLlmClient(clients);
-  const interval = Math.max(0, cfg.backgroundIntervalMs ?? 0);
-  return interval > 0 ? new BudgetedLlmClient(base, interval) : base;
-}
-
-/** Every numeric token in a string, used to verify model output against facts. */
-export function extractNumbers(text: string): string[] {
-  return text.match(/\d+(?:\.\d+)?/g) ?? [];
-}
-
-/** True when every number the model wrote exists in the grounded facts. */
-export function numbersAreGrounded(text: string, facts: unknown): boolean {
-  const serialized = JSON.stringify(facts);
-  const allowed = new Set(extractNumbers(serialized));
-  return extractNumbers(text).every((number) => allowed.has(number));
+  return clients.length === 1 ? clients[0]! : new FallbackLlmClient(clients);
 }
 
 /** Remove formatting noise from a one-line model response. */
