@@ -177,9 +177,8 @@ seeds the admin account (`CREATE TABLE IF NOT EXISTS` in
 4. Click **Apply / Deploy**. The first build runs roughly:
 
    ```bash
-   corepack enable
-   pnpm install --frozen-lockfile --prod=false
-   pnpm build          # tsup API bundle + Vite web bundle (with fonts)
+   npx --yes pnpm@12.28.0 install --frozen-lockfile --prod=false
+   npx --yes pnpm@12.28.0 build          # tsup API bundle + Vite web bundle (with fonts)
    ```
 
    and then starts the service with:
@@ -219,7 +218,7 @@ If you prefer to create the service by hand: **New → Web Service** →
 connect the repo → **Runtime: Node**, **Region: Oregon**, **Branch: master**,
 **Instance Type: Free**, then:
 
-- **Build command:** `corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build`
+- **Build command:** `npx --yes pnpm@12.28.0 install --frozen-lockfile --prod=false && npx --yes pnpm@12.28.0 build`
 - **Start command:** `node apps/api/dist/index.js`
 - **Health check path:** `/api/health`
 - Add the environment variables from the table above (let Render generate
@@ -465,7 +464,7 @@ quota. Commentary then falls back to code-written lines until it resets. Raise
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
-| Build fails at `corepack enable` or `pnpm install` | Corepack could not fetch pnpm, or lockfile mismatch | Re-run the deploy; if it persists, replace the build command with `npm install -g pnpm@12.28.0 && pnpm install --frozen-lockfile --prod=false && pnpm build`. Do not remove `--prod=false`. |
+| Build fails with `Cannot find module '.../pnpm.cjs'` | The Corepack bundled with Node 22.22.0 cannot start pnpm 12 | Use the build command from `render.yaml`, which runs pnpm through `npx` |
 | Deploy is Live but pages show 502 / connection refused | Start command failed, or Render has not finished binding the port | Check Render logs for `Krikbuzz API listening`; confirm start command is `node apps/api/dist/index.js`; do not hard-code `PORT`. |
 | `/api/health` returns 200 but `/api/matches` returns 500 | Database unreachable, suspended for quota, or wrong credentials | Check logs for Postgres errors. Neon: compute may be suspended (SQLSTATE 53000) for the month; Supabase: wrong password, missing `sslmode=require`, or IPv6 issue — try the session-pooler URI. Replace `DATABASE_URL` and redeploy. |
 | Data resets after every deploy or spin-down | `DATABASE_URL` is empty, so the app used embedded PGlite on ephemeral disk | Set `DATABASE_URL` in Render and redeploy. Check `/api/matches` returns persisted users/matches. |

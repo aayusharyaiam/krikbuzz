@@ -14,7 +14,8 @@ services:
     region: oregon
     branch: master
     # --prod=false keeps TypeScript/Vite/tsup available when NODE_ENV=production.
-    buildCommand: corepack enable && pnpm install --frozen-lockfile --prod=false && pnpm build
+    # npx, not corepack: the Corepack bundled with Node 22.22.0 cannot start pnpm 12.
+    buildCommand: npx --yes pnpm@12.28.0 install --frozen-lockfile --prod=false && npx --yes pnpm@12.28.0 build
     # Run the compiled API directly so startup does not depend on pnpm being on PATH.
     startCommand: node apps/api/dist/index.js
     healthCheckPath: /api/health
