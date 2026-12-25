@@ -5,31 +5,16 @@ interface LeaderboardPanelProps {
   currentUserId: string | null;
 }
 
-const MEDALS: Record<number, string> = { 1: "🥇", 2: "🥈", 3: "🥉" };
-
 export function LeaderboardPanel({ entries, currentUserId }: LeaderboardPanelProps) {
   const myRow = currentUserId ? entries.find((entry) => entry.userId === currentUserId) : undefined;
 
   return (
-    <section className="card" aria-label="Fan leaderboard">
-      <header className="card__head">
-        <div>
-          <h2 className="card__title">Leaderboard</h2>
-          <p className="muted muted--sm">
-            Scored at the end of every over: 10 points exact bucket, 3 points adjacent bucket.
-          </p>
-        </div>
-        <span className="badge badge--ghost">{entries.length} fan{entries.length === 1 ? "" : "s"}</span>
-      </header>
+    <section className="box" aria-label="Fan leaderboard">
+      <h2 className="box__title">Prediction leaderboard</h2>
+      <p className="box__intro">10 points for the right range, 3 for the one next to it. Updated after every over.</p>
 
       {entries.length === 0 ? (
-        <div className="empty empty--compact">
-          <div className="empty__icon" aria-hidden="true">🏆</div>
-          <p className="empty__title">No scores yet</p>
-          <p className="muted">
-            The table fills up when the first over is complete. Make a prediction before the next ball to get on it.
-          </p>
-        </div>
+        <p className="empty">No overs have been scored yet. Predict the next over to get on the board.</p>
       ) : (
         <div className="table-wrap" tabIndex={0} role="region" aria-label="Leaderboard table, scrollable">
           <table className="table">
@@ -40,7 +25,7 @@ export function LeaderboardPanel({ entries, currentUserId }: LeaderboardPanelPro
                 <th scope="col">Fan</th>
                 <th scope="col" className="num">Points</th>
                 <th scope="col" className="num">Exact</th>
-                <th scope="col" className="num">Scored</th>
+                <th scope="col" className="num">Overs</th>
               </tr>
             </thead>
             <tbody>
@@ -49,7 +34,7 @@ export function LeaderboardPanel({ entries, currentUserId }: LeaderboardPanelPro
                 return (
                   <tr key={entry.userId} className={mine ? "table__row--me" : undefined}>
                     <td className="num">
-                      <span aria-hidden="true">{MEDALS[entry.rank] ?? ""}</span> {entry.rank}
+                      {entry.rank}
                     </td>
                     <th scope="row">
                       {entry.name}
@@ -70,7 +55,7 @@ export function LeaderboardPanel({ entries, currentUserId }: LeaderboardPanelPro
 
       {myRow ? (
         <p className="leaderboard__mine" role="status">
-          You&apos;re ranked <strong>#{myRow.rank}</strong> with <strong>{myRow.points}</strong> points from{" "}
+          You are <strong>#{myRow.rank}</strong> with <strong>{myRow.points}</strong> points from{" "}
           {myRow.predictions} scored over{myRow.predictions === 1 ? "" : "s"}.
         </p>
       ) : null}

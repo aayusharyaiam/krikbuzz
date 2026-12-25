@@ -82,9 +82,9 @@ export function stateAfterBall(state: MatchState, ball: Ball, batting?: MatchSta
 
 export function predictionOutcomeLabel(prediction: Prediction): string {
   if (!prediction.scored) return "Pending";
-  if (prediction.points === 10) return "+10 exact";
-  if (prediction.points === 3) return "+3 adjacent";
-  return "0 missed";
+  if (prediction.points === 10) return "10 pts";
+  if (prediction.points === 3) return "3 pts";
+  return "0 pts";
 }
 
 export function predictionOutcomeClass(prediction: Prediction): string {
@@ -100,15 +100,33 @@ export function overBallLabel(ball: Pick<Ball, "over" | "ballInOver" | "extraTyp
   return `Ov ${ball.over}.${ball.ballInOver}`;
 }
 
-/** Human text for the chase equation, or null when not chasing. */
-export function chaseText(state: MatchState): string | null {
+/** "India" -> "IND", as scoreboards print it. */
+export function shortTeam(team: string): string {
+  return team.slice(0, 3).toUpperCase();
+}
+
+/** "bowled b Starc" is written "b Starc" on a scorecard. */
+export function howOut(dismissal: string): string {
+  return dismissal.replace(/^bowled b /, "b ");
+}
+
+export interface Chase {
+  need: number;
+  balls: number;
+  rate: string;
+}
+
+/** What the chasing side still needs, or null when there is no chase on. */
+export function chaseOf(state: MatchState): Chase | null {
   const innings = state.innings;
   if (!innings || innings.innings !== 2 || innings.target === null || state.status === "completed") return null;
-  const need = Math.max(0, innings.target - innings.runs);
-  const ballsLeft = Math.max(0, state.formatOvers * 6 - innings.legalBalls);
-  if (ballsLeft === 0) return null;
-  const rrr = requiredRunRate(innings.target, innings.runs, innings.legalBalls, state.formatOvers * 6);
-  return `Need ${need} from ${ballsLeft} ball${ballsLeft === 1 ? "" : "s"} · RRR ${rrr.toFixed(2)}`;
+  const balls = Math.max(0, state.formatOvers * 6 - innings.legalBalls);
+  if (balls === 0) return null;
+  return {
+    need: Math.max(0, innings.target - innings.runs),
+    balls,
+    rate: formatDecimal(requiredRunRate(innings.target, innings.runs, innings.legalBalls, state.formatOvers * 6)),
+  };
 }
 
 /** Feedback for the latest ball, used for aria-live announcements. */

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { formatOvers, type InningsCard, type InningsSummary, type MatchState } from "@krikbuzz/shared";
-import { formatDecimal } from "../lib/format";
+import { formatDecimal, howOut } from "../lib/format";
 
 interface ScorecardPanelProps {
   scorecard: InningsCard[];
@@ -13,48 +13,34 @@ export function ScorecardPanel({ scorecard, state, summaries }: ScorecardPanelPr
   const [picked, setPicked] = useState<number | null>(null);
   const shown = picked ?? state.currentInnings;
   const card = scorecard.find((item) => item.innings === shown);
-  const innings = state.innings?.innings === shown ? state.innings : null;
   const batting = card?.batting ?? [];
   const bowling = card?.bowling ?? [];
+  const total = bowling.reduce((sum, row) => sum + row.runs, 0);
+  const extras = total - batting.reduce((sum, row) => sum + row.runs, 0);
+  const wickets = batting.filter((row) => row.dismissal).length;
+  const overs = formatOvers(bowling.reduce((sum, row) => sum + row.legalBalls, 0));
 
   return (
     <div className="panel-stack">
-      <section className="card" aria-label="Scorecard">
-        <header className="card__head">
-          <div>
-            <h2 className="card__title">
-              Scorecard {card ? <span className="muted muted--sm">· {card.battingTeam} innings</span> : null}
-            </h2>
-            <p className="muted muted--sm">
-              Updates with every ball. Tables scroll sideways on small screens.
-            </p>
-          </div>
-          {innings ? (
-            <span className="badge badge--ghost">
-              {innings.runs}/{innings.wickets} · {innings.overs} ov
-            </span>
-          ) : null}
-        </header>
+      <section className="box" aria-label="Scorecard">
+        <div className="innings-tabs" role="group" aria-label="Choose innings">
+          {scorecard.map((item) => (
+            <button
+              key={item.innings}
+              type="button"
+              aria-pressed={item.innings === shown}
+              onClick={() => setPicked(item.innings === state.currentInnings ? null : item.innings)}
+            >
+              {item.battingTeam} innings
+            </button>
+          ))}
+          <span className="innings-tabs__total">
+            {total}/{wickets} ({overs})
+          </span>
+        </div>
 
-        {scorecard.length > 1 ? (
-          <div className="suggestions" role="group" aria-label="Choose innings">
-            {scorecard.map((item) => (
-              <button
-                key={item.innings}
-                type="button"
-                className="chip-btn"
-                aria-pressed={item.innings === shown}
-                onClick={() => setPicked(item.innings === state.currentInnings ? null : item.innings)}
-              >
-                {item.battingTeam}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        <h3 className="subhead">Batting</h3>
         {batting.length === 0 ? (
-          <p className="muted">No balls faced yet in this innings.</p>
+          <p className="empty">This innings has not started yet.</p>
         ) : (
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Batting card, scrollable">
             <table className="table">
@@ -74,7 +60,7 @@ export function ScorecardPanel({ scorecard, state, summaries }: ScorecardPanelPr
                   <tr key={row.name}>
                     <th scope="row">
                       {row.name}
-                      <span className="dismissal">{row.dismissal ?? "not out"}</span>
+                      <span className="dismissal">{row.dismissal ? howOut(row.dismissal) : "not out"}</span>
                     </th>
                     <td className="num"><strong>{row.runs}</strong></td>
                     <td className="num">{row.balls}</td>
@@ -83,15 +69,22 @@ export function ScorecardPanel({ scorecard, state, summaries }: ScorecardPanelPr
                     <td className="num">{row.balls > 0 ? formatDecimal((row.runs / row.balls) * 100) : "0.00"}</td>
                   </tr>
                 ))}
+                <tr className="table__sum">
+                  <th scope="row">Extras</th>
+                  <td className="num">{extras}</td>
+                  <td colSpan={4} />
+                </tr>
+                <tr className="table__sum">
+                  <th scope="row">Total</th>
+                  <td className="num"><strong>{total}</strong></td>
+                  <td colSpan={4} className="num">{wickets} wkts, {overs} ov</td>
+                </tr>
               </tbody>
             </table>
           </div>
         )}
 
-        <h3 className="subhead">Bowling</h3>
-        {bowling.length === 0 ? (
-          <p className="muted">No deliveries bowled yet in this innings.</p>
-        ) : (
+        {bowling.length === 0 ? null : (
           <div className="table-wrap" tabIndex={0} role="region" aria-label="Bowling card, scrollable">
             <table className="table">
               <caption className="sr-only">Bowling card for this innings</caption>
@@ -120,37 +113,25 @@ export function ScorecardPanel({ scorecard, state, summaries }: ScorecardPanelPr
         )}
       </section>
 
-      <section className="card" aria-label="AI innings summaries">
-        <header className="card__head">
-          <h2 className="card__title">AI innings summaries</h2>
-          <span className="badge badge--ai">3 highlights</span>
-        </header>
-        {summaries.length === 0 ? (
-          <div className="empty empty--compact">
-            <div className="empty__icon" aria-hidden="true">📝</div>
-            <p className="empty__title">No innings finished yet</p>
-            <p className="muted">
-              When an innings ends, Krikbuzz writes a short summary and three verified highlights from the scorecard.
-            </p>
-          </div>
-        ) : (
-          <div className="summaries">
-            {[...summaries].reverse().map((summary) => (
-              <article key={summary.id} className="summary">
-                <h3 className="subhead">
-                  {summary.cycle === state.cycle ? "This match" : "Last match"} · innings {summary.innings}
-                </h3>
-                <p className="summary__text">{summary.summary}</p>
-                <ul className="summary__highlights">
-                  {summary.highlights.map((highlight, index) => (
-                    <li key={index}>{highlight}</li>
-                  ))}
-                </ul>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
+      {summaries.length > 0 ? (
+        <section className="box" aria-label="Innings reports">
+          <h2 className="box__title">Innings reports</h2>
+          {[...summaries].reverse().map((summary) => (
+            <article key={summary.id} className="report">
+              <h3>
+                {summary.cycle === state.cycle ? "This match" : "Previous match"},{" "}
+                {summary.innings === 1 ? "first" : "second"} innings
+              </h3>
+              <p>{summary.summary}</p>
+              <ul>
+                {summary.highlights.map((highlight, index) => (
+                  <li key={index}>{highlight}</li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </section>
+      ) : null}
     </div>
   );
 }

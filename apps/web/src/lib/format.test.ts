@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Ball, InningsState, MatchState, Prediction } from "@krikbuzz/shared";
 import {
   ballAnnouncement,
-  chaseText,
+  chaseOf,
   formatDecimal,
   openOverFor,
   stateAfterBall,
@@ -139,30 +139,30 @@ describe("prediction outcome labels", () => {
   it("maps points to labels and pill classes", () => {
     expect(predictionOutcomeLabel(prediction())).toBe("Pending");
     expect(predictionOutcomeClass(prediction())).toBe("pending");
-    expect(predictionOutcomeLabel(prediction({ scored: true, points: 10 }))).toBe("+10 exact");
+    expect(predictionOutcomeLabel(prediction({ scored: true, points: 10 }))).toBe("10 pts");
     expect(predictionOutcomeClass(prediction({ scored: true, points: 10 }))).toBe("exact");
-    expect(predictionOutcomeLabel(prediction({ scored: true, points: 3 }))).toBe("+3 adjacent");
+    expect(predictionOutcomeLabel(prediction({ scored: true, points: 3 }))).toBe("3 pts");
     expect(predictionOutcomeClass(prediction({ scored: true, points: 3 }))).toBe("adjacent");
-    expect(predictionOutcomeLabel(prediction({ scored: true, points: 0 }))).toBe("0 missed");
+    expect(predictionOutcomeLabel(prediction({ scored: true, points: 0 }))).toBe("0 pts");
     expect(predictionOutcomeClass(prediction({ scored: true, points: 0 }))).toBe("missed");
   });
 });
 
-describe("chaseText", () => {
+describe("chaseOf", () => {
   it("computes need from balls and required rate", () => {
-    expect(chaseText(state())).toBe("Need 61 from 48 balls · RRR 7.63");
+    expect(chaseOf(state())).toEqual({ need: 61, balls: 48, rate: "7.63" });
     // 1 ball left, 2 needed.
     const tight = state({
       currentOver: 20,
       innings: innings({ legalBalls: 119, runs: 179, target: 181 }),
     });
-    expect(chaseText(tight)).toBe("Need 2 from 1 ball · RRR 12.00");
+    expect(chaseOf(tight)).toEqual({ need: 2, balls: 1, rate: "12.00" });
   });
 
   it("returns null when not a live chase", () => {
-    expect(chaseText(state({ innings: innings({ innings: 1, target: null }) }))).toBeNull();
-    expect(chaseText(state({ status: "completed" }))).toBeNull();
-    expect(chaseText(state({ innings: innings({ legalBalls: 120 }) }))).toBeNull();
+    expect(chaseOf(state({ innings: innings({ innings: 1, target: null }) }))).toBeNull();
+    expect(chaseOf(state({ status: "completed" }))).toBeNull();
+    expect(chaseOf(state({ innings: innings({ legalBalls: 120 }) }))).toBeNull();
   });
 });
 

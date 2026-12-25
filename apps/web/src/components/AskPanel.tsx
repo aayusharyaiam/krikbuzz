@@ -129,16 +129,9 @@ export function AskPanel({ matchId, state }: AskPanelProps) {
 
   return (
     <div className="panel-stack">
-      <section className="card ask" aria-label="Ask the match">
-        <header className="card__head">
-          <div>
-            <h2 className="card__title">Ask the match</h2>
-            <p className="muted muted--sm">
-              Answers are built only from this match&apos;s stored data — if it isn&apos;t in the scorecard, Krikbuzz will say so.
-            </p>
-          </div>
-          <span className="badge badge--ai">AI · grounded</span>
-        </header>
+      <section className="box ask" aria-label="Ask the match">
+        <h2 className="box__title">Ask the match</h2>
+        <p className="box__intro">Ask about the score, a player or an over. Answers come from this match&apos;s scorecard only.</p>
 
         <div className="suggestions" aria-label="Suggested questions">
           {suggestions.map((suggestion) => (
@@ -186,11 +179,20 @@ export function AskPanel({ matchId, state }: AskPanelProps) {
                 aria-label={listening ? "Stop voice input" : "Ask by voice"}
                 title={listening ? "Stop listening" : "Ask by voice"}
               >
-                <span aria-hidden="true">{listening ? "⏹" : "🎙"}</span>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                  {listening ? (
+                    <rect x="6" y="6" width="12" height="12" fill="currentColor" />
+                  ) : (
+                    <>
+                      <rect x="9" y="3" width="6" height="11" rx="3" />
+                      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" strokeLinecap="round" />
+                    </>
+                  )}
+                </svg>
               </button>
             ) : null}
             <button type="submit" className="btn btn--primary" disabled={asking || question.trim().length === 0}>
-              {asking ? "Thinking…" : "Ask"}
+              {asking ? "Asking…" : "Ask"}
             </button>
           </div>
           <div id="ask-error" aria-live="assertive">
@@ -206,21 +208,7 @@ export function AskPanel({ matchId, state }: AskPanelProps) {
         <div className="answers" aria-live="polite">
           {asking ? (
             <div className="answer answer--loading" aria-busy="true">
-              <span className="typing-dots" aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
               <span className="muted">Checking the scorecard…</span>
-            </div>
-          ) : null}
-          {answers.length === 0 && !asking ? (
-            <div className="empty empty--compact">
-              <p className="empty__title">Ask anything about this match</p>
-              <p className="muted">
-                Score, run rate, top scorer, best bowler, last wicket, player stats or the fan leaderboard. Questions
-                outside the stored data are refused.
-              </p>
             </div>
           ) : null}
           {answers.map((answer) => (
@@ -228,10 +216,6 @@ export function AskPanel({ matchId, state }: AskPanelProps) {
               <p className="answer__question">{answer.question}</p>
               <p className="answer__text">{answer.answer}</p>
               <div className="answer__meta">
-                <span className={`pill ${answer.grounded ? "pill--grounded" : "pill--missed"}`}>
-                  {answer.grounded ? "Grounded in match data" : "Not grounded"}
-                </span>
-                <span className="pill pill--neutral">intent: {answer.intent}</span>
                 {canSpeak ? (
                   <button
                     type="button"

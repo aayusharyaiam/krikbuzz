@@ -63,39 +63,14 @@ export function AuthPage({ mode }: AuthPageProps) {
 
   return (
     <main id="main" className="auth" tabIndex={-1}>
-      <section className="auth__pitch" aria-label="About Krikbuzz Live">
-        <p className="eyebrow">Krikbuzz Live</p>
-        <h1 className="auth__headline">
-          Every ball, <span className="hl">called live.</span>
+      <section className="box auth__card" aria-labelledby="auth-title">
+        <h1 id="auth-title" className="auth__title">
+          {mode === "login" ? "Sign in" : "Create an account"}
         </h1>
-        <p className="auth__lede">
-          Follow India vs Australia ball by ball with AI commentary, call the next over, spar with fans and ask the
-          match anything — answered strictly from the scorecard.
-        </p>
-        <ul className="auth__points">
-          <li>
-            <span aria-hidden="true">⚡</span> Live feed, under a second behind the ball
-          </li>
-          <li>
-            <span aria-hidden="true">🎯</span> Predict overs: 10 points exact, 3 adjacent
-          </li>
-          <li>
-            <span aria-hidden="true">🛡️</span> AI-moderated fan chat
-          </li>
-          <li>
-            <span aria-hidden="true">🧠</span> Grounded “Ask the match” — never invents numbers
-          </li>
-        </ul>
-      </section>
-
-      <section className="auth__card" aria-labelledby="auth-title">
-        <h2 id="auth-title" className="auth__title">
-          {mode === "login" ? "Welcome back" : "Create your fan account"}
-        </h2>
         <p className="muted muted--sm">
           {mode === "login"
-            ? "Sign in to predict overs, chat and track your leaderboard rank."
-            : "One account for predictions, chat and the leaderboard. Every new account is a fan."}
+            ? "Predict overs, chat and see where you stand on the leaderboard."
+            : "You need one to predict overs and chat. Watching is free for everyone."}
         </p>
 
         <form className="auth__form" onSubmit={submit} noValidate>
@@ -184,15 +159,15 @@ export function AuthPage({ mode }: AuthPageProps) {
             ) : null}
           </div>
 
-          <button type="submit" className="btn btn--primary btn--block btn--lg" disabled={submitting}>
-            {submitting ? (mode === "login" ? "Signing in…" : "Creating account…") : mode === "login" ? "Sign in" : "Create fan account"}
+          <button type="submit" className="btn btn--primary" disabled={submitting}>
+            {submitting ? (mode === "login" ? "Signing in…" : "Creating account…") : mode === "login" ? "Sign in" : "Create account"}
           </button>
         </form>
 
         <p className="auth__switch muted muted--sm">
           {mode === "login" ? (
             <>
-              New to Krikbuzz? <Link to={otherLink}>Create a fan account</Link>
+              New to Krikbuzz? <Link to={otherLink}>Create an account</Link>
             </>
           ) : (
             <>
@@ -202,7 +177,7 @@ export function AuthPage({ mode }: AuthPageProps) {
         </p>
         <p className="auth__switch">
           <Link to="/match/demo" className="link-btn">
-            ← Back to the live match
+            Back to the match
           </Link>
         </p>
       </section>

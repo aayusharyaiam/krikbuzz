@@ -1,177 +1,164 @@
-import { ballLabel, type Ball, type MatchState } from "@krikbuzz/shared";
-import { chaseText, formatDecimal } from "../lib/format";
+import { ballLabel, formatOvers, type Ball, type InningsCard, type MatchState } from "@krikbuzz/shared";
+import { chaseOf, formatDecimal, shortTeam } from "../lib/format";
 import type { ConnectionStatus } from "../lib/ws";
 
 interface ScoreboardProps {
   state: MatchState;
   balls: Ball[];
-  offline: boolean;
+  scorecard: InningsCard[];
+  connection: ConnectionStatus;
   savedAt: string | null;
-  connection?: ConnectionStatus;
-  /** Collapse secondary detail while another tab is in view so panel content stays near the top. */
+  /** Other tabs keep the score but drop the players and recent balls on phones. */
   compact?: boolean;
 }
 
-const CONNECTION_TEXT: Record<ConnectionStatus, string> = {
-  connecting: "Connecting…",
-  live: "Live",
-  reconnecting: "Reconnecting…",
-  offline: "Offline",
-  closed: "Disconnected",
-};
-
-function chipClass(ball: Ball): string {
-  if (ball.wicket) return "chip chip--wicket";
-  if (ball.extraType) return "chip chip--extra";
-  if (ball.totalRuns >= 6) return "chip chip--six";
-  if (ball.totalRuns === 4) return "chip chip--four";
-  if (ball.totalRuns === 0) return "chip chip--dot";
-  return "chip chip--runs";
+export function ballClass(ball: Ball): string {
+  if (ball.wicket) return "b b--w";
+  if (ball.extraType) return "b b--x";
+  if (ball.runs === 6) return "b b--6";
+  if (ball.runs === 4) return "b b--4";
+  return "b";
 }
 
-export function Scoreboard({ state, balls, offline, savedAt, connection, compact = false }: ScoreboardProps) {
-  const innings = state.innings;
-  const score = state.score;
-  const chase = chaseText(state);
-  const isLive = state.status === "live";
+/** Totals of an innings that is no longer live, from its bowling card. */
+function totalOf(card: InningsCard): string {
+  const runs = card.bowling.reduce((sum, row) => sum + row.runs, 0);
+  const wickets = card.batting.filter((row) => row.dismissal).length;
+  const legalBalls = card.bowling.reduce((sum, row) => sum + row.legalBalls, 0);
+  return `${runs}/${wickets} (${formatOvers(legalBalls)})`;
+}
 
-  // Chips for the over in progress, or the last completed over if we're between overs.
-  const inningsBalls = innings
-    ? balls.filter((ball) => ball.cycle === state.cycle && ball.innings === innings.innings)
-    : [];
-  const currentOverBalls = inningsBalls.filter((ball) => ball.over === state.currentOver);
-  const latestOver = inningsBalls.length > 0 ? inningsBalls[inningsBalls.length - 1]!.over : null;
-  const showingCurrent = currentOverBalls.length > 0;
-  const overBalls = showingCurrent
-    ? currentOverBalls
-    : inningsBalls.filter((ball) => ball.over === latestOver);
-  const chipOver = showingCurrent ? state.currentOver : latestOver;
-
-  if (!innings) {
-    return (
-      <section className="scoreboard scoreboard--empty" aria-label="Scoreboard">
-        <p className="eyebrow">{state.name}</p>
-        <p className="muted">Preparing the next innings…</p>
-      </section>
-    );
-  }
-
-  const inningsLabel =
-    innings.innings === 1 ? "1st innings" : `2nd innings · chasing ${innings.target ?? "—"}`;
+export function Scoreboard({ state, balls, scorecard, connection, savedAt, compact = false }: ScoreboardProps) {
+  const { innings, score, batting } = state;
+  const current = scorecard.find((card) => card.innings === state.currentInnings);
+  const earlier = scorecard.filter((card) => card.innings < state.currentInnings);
+  const team = innings?.battingTeam ?? (state.currentInnings === 1 ? state.teamA : state.teamB);
+  const chase = chaseOf(state);
+  const recent = balls.filter((ball) => ball.cycle === state.cycle && ball.innings === state.currentInnings).slice(-14);
+  const batters = [batting.striker, batting.nonStriker].filter((name) => name !== null);
+  const bowler = current?.bowling.find((row) => row.name === batting.bowler);
+  const stale = connection !== "live" && connection !== "connecting";
 
   return (
-    <section className={`scoreboard${compact ? " scoreboard--compact" : ""}`} aria-label="Live scoreboard">
-      <div className="scoreboard__top">
-        <div>
-          <p className="eyebrow">{state.name}</p>
-          <p className="scoreboard__venue">{state.venue}</p>
-        </div>
-        <div className="scoreboard__badges">
-          {isLive ? (
-            <span className="badge badge--live">
-              <span className="pulse" aria-hidden="true" /> LIVE
-            </span>
-          ) : (
-            <span className="badge badge--done">MATCH COMPLETE</span>
-          )}
-          {connection && connection !== "live" ? (
-            <span className={`conn conn--${connection}`} role="status">
-              <span className="conn__dot" aria-hidden="true" />
-              {CONNECTION_TEXT[connection]}
-            </span>
+    <section className={`score${compact ? " score--compact" : ""}`} aria-label="Live scoreboard">
+      <h1 className="score__title">
+        {state.teamA} vs {state.teamB}, T20 <span>Match {state.cycle}</span>
+      </h1>
+      <p className="score__venue">{state.venue}</p>
+
+      {earlier.map((card) => (
+        <p key={card.innings} className="score__earlier">
+          <abbr title={card.battingTeam}>{shortTeam(card.battingTeam)}</abbr> {totalOf(card)}
+        </p>
+      ))}
+      <div className="score__line">
+        <p
+          className="score__now scoreboard__score"
+          aria-label={`${team} ${score.runs} for ${score.wickets} after ${score.overs} overs`}
+        >
+          <abbr title={team}>{shortTeam(team)}</abbr> {score.runs}/{score.wickets} <span>({score.overs})</span>
+        </p>
+        <p className="score__rates">
+          CRR <b>{formatDecimal(score.runRate)}</b>
+          {chase ? (
+            <>
+              {" "}
+              REQ <b>{chase.rate}</b>
+            </>
           ) : null}
-          <span className="badge badge--ghost">Loop {state.cycle}</span>
-        </div>
+        </p>
+        {stale ? <span className="score__stale">Not live</span> : <span className="score__live">Live</span>}
       </div>
 
-      <div className="scoreboard__main">
-        <div className="scoreboard__team">
-          <p className="scoreboard__team-name">
-            {innings.battingTeam} <span className="scoreboard__innings">{inningsLabel}</span>
-          </p>
-          <p className="scoreboard__score" aria-label={`${innings.battingTeam} ${score.runs} for ${score.wickets} after ${score.overs} overs`}>
-            <span className="scoreboard__runs">{score.runs}</span>
-            <span className="scoreboard__wickets">/{score.wickets}</span>
-          </p>
-          <p className="scoreboard__overs">
-            <span className="scoreboard__pill">
-              <strong>{score.overs}</strong> ov
-            </span>
-            <span className="scoreboard__pill">
-              CRR <strong>{formatDecimal(score.runRate)}</strong>
-            </span>
-          </p>
-        </div>
-
-        <div className="scoreboard__side">
-          {innings.target !== null ? (
-            <div className="stat stat--target">
-              <span className="stat__label">Target</span>
-              <span className="stat__value">{innings.target}</span>
-            </div>
-          ) : (
-            <div className="stat stat--target">
-              <span className="stat__label">Format</span>
-              <span className="stat__value">{state.formatOvers} overs</span>
-            </div>
-          )}
-          <div className="stat">
-            <span className="stat__label">Bowling</span>
-            <span className="stat__value stat__value--sm">{innings.bowlingTeam}</span>
-          </div>
-          {state.batting.striker ? (
-            <div className="stat stat--wide">
-              <span className="stat__label">At the crease</span>
-              <span className="stat__value stat__value--sm">
-                {state.batting.striker}
-                {state.batting.nonStriker ? ` & ${state.batting.nonStriker}` : ""}
-              </span>
-            </div>
-          ) : null}
-          {state.batting.bowler ? (
-            <div className="stat stat--wide">
-              <span className="stat__label">Bowling now</span>
-              <span className="stat__value stat__value--sm">{state.batting.bowler}</span>
-            </div>
-          ) : null}
-        </div>
-      </div>
-
-      {chase ? <p className="scoreboard__chase">{chase}</p> : null}
       {state.result ? (
-        <p className="scoreboard__result" role="status">
-          🏆 {state.result}
-          <span className="scoreboard__result-note"> The next demo match starts with the next ball.</span>
+        <p className="score__status">{state.result}</p>
+      ) : chase ? (
+        <p className="score__status">
+          {team} need {chase.need} run{chase.need === 1 ? "" : "s"} in {chase.balls} ball{chase.balls === 1 ? "" : "s"}
         </p>
-      ) : state.previousResult && !compact ? (
-        <p className="scoreboard__previous">Last match: {state.previousResult}</p>
+      ) : state.previousResult ? (
+        <p className="score__note">Previous match: {state.previousResult}</p>
+      ) : null}
+      {stale && savedAt ? (
+        <p className="score__note">
+          Last updated {new Date(savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+        </p>
       ) : null}
 
-      <div className="scoreboard__over">
-        <span className="scoreboard__over-label">
-          {chipOver === null
-            ? "This over"
-            : `${showingCurrent ? "This over" : "Last over"} · Ov ${chipOver}`}
-        </span>
-        <div className="chips" aria-label={chipOver === null ? "No balls bowled yet" : `Deliveries in over ${chipOver}`}>
-          {overBalls.length === 0 ? (
-            <span className="muted muted--sm">Waiting for the first ball…</span>
-          ) : (
-            overBalls.map((ball) => (
-              <span key={ball.seq} className={chipClass(ball)} title={`${ball.batter} vs ${ball.bowler}`}>
-                {ballLabel(ball)}
-              </span>
-            ))
-          )}
-        </div>
+      <div className="score__detail">
+        {batters.length > 0 ? (
+          <table className="mini">
+            <caption className="sr-only">Batters at the crease</caption>
+            <thead>
+              <tr>
+                <th scope="col">Batter</th>
+                <th scope="col">R</th>
+                <th scope="col">B</th>
+                <th scope="col">4s</th>
+                <th scope="col">6s</th>
+                <th scope="col">SR</th>
+              </tr>
+            </thead>
+            <tbody>
+              {batters.map((name) => {
+                const row = current?.batting.find((item) => item.name === name);
+                return (
+                  <tr key={name}>
+                    <th scope="row">
+                      {name}
+                      {name === batting.striker ? <span title="On strike"> *</span> : null}
+                    </th>
+                    <td>
+                      <b>{row?.runs ?? 0}</b>
+                    </td>
+                    <td>{row?.balls ?? 0}</td>
+                    <td>{row?.fours ?? 0}</td>
+                    <td>{row?.sixes ?? 0}</td>
+                    <td>{formatDecimal(row && row.balls > 0 ? (row.runs * 100) / row.balls : 0)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : null}
+        {batting.bowler ? (
+          <table className="mini">
+            <caption className="sr-only">Current bowler</caption>
+            <thead>
+              <tr>
+                <th scope="col">Bowler</th>
+                <th scope="col">O</th>
+                <th scope="col">R</th>
+                <th scope="col">W</th>
+                <th scope="col">Econ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">{batting.bowler}</th>
+                <td>{formatOvers(bowler?.legalBalls ?? 0)}</td>
+                <td>{bowler?.runs ?? 0}</td>
+                <td>
+                  <b>{bowler?.wickets ?? 0}</b>
+                </td>
+                <td>{formatDecimal(bowler && bowler.legalBalls > 0 ? (bowler.runs * 6) / bowler.legalBalls : 0)}</td>
+              </tr>
+            </tbody>
+          </table>
+        ) : null}
+        {recent.length > 0 ? (
+          <div className="recent">
+            <span className="recent__label">Recent</span>
+            <ol aria-label="Recent balls, oldest first">
+              {recent.map((ball, index) => (
+                <li key={ball.seq} className={index > 0 && recent[index - 1]!.over !== ball.over ? "recent__new-over" : undefined}>
+                  <span className={ballClass(ball)}>{ballLabel(ball)}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
       </div>
-
-      {offline ? (
-        <p className="scoreboard__offline">
-          Showing the last scorecard saved on this device
-          {savedAt ? ` (${new Date(savedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : ""}.
-        </p>
-      ) : null}
     </section>
   );
 }

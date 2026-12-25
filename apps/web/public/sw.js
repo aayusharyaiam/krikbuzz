@@ -1,6 +1,6 @@
 /* Krikbuzz Live service worker: app-shell cache + offline scorecard.
  * Never caches /api or /ws — live data is cached in localStorage by the app. */
-const VERSION = "krikbuzz-v2";
+const VERSION = "krikbuzz-v3";
 // The server varies on Origin, which module scripts send and precaching does not.
 const MATCH = { ignoreVary: true };
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];

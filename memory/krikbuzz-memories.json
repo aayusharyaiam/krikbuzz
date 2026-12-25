@@ -190,7 +190,7 @@
   },
   {
     "id": "kb-mem-ui",
-    "content": "Web client redesign: self-hosted @fontsource-variable Space Grotesk (display), Inter (body) and JetBrains Mono (data); dark stadium-green + lime/amber broadcast palette with CSS tokens in apps/web/src/styles.css. Scoreboard has a compact mode on non-live tabs (hides secondary stats on phones), Tabs auto-center the active tab, BallFeed pages 16 balls with 'Show older' and over separators, mobile header is a single 62px row. Playwright audits verified 390x844, 820x1180 and 1440x900 viewports with no horizontal overflow, all fonts loaded, and full E2E (WS live updates, signup, predictions, chat, grounded/refused Ask, leaderboard, scorecard, keyboard/skip-link, offline banner, labels, no console errors).",
+    "content": "Web client look (2026-12-25): light, dense cricket scores page with dark mode by device setting. One font, self-hosted Source Sans 3. Oxblood header; colour otherwise only marks fours, sixes and wickets. No emoji, gradients, pills or glow. Tabs: Commentary, Scorecard, Predict, Chat, Ask, Leaderboard; key-stats sidebar on wide screens. The user rejected the earlier dark neon look as AI generated.",
     "user_id": "krikbuzz",
     "importance": 0.88,
     "entity_refs": [

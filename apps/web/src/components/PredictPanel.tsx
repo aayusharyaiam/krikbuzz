@@ -19,9 +19,9 @@ interface PredictPanelProps {
 }
 
 const BUCKET_HINTS: Record<Bucket, string> = {
-  "0-5": "Tight over",
-  "6-10": "Steady scoring",
-  "11+": "Big over",
+  "0-5": "Quiet",
+  "6-10": "Steady",
+  "11+": "Expensive",
 };
 
 export function PredictPanel({
@@ -60,7 +60,7 @@ export function PredictPanel({
       return;
     }
     if (!selected) {
-      setError("Pick a run bucket first.");
+      setError("Choose a range first.");
       return;
     }
     setSubmitting(true);
@@ -77,7 +77,7 @@ export function PredictPanel({
       if (err instanceof ApiError) {
         if (err.status === 401) onSignInRequired();
         else if (err.code === "prediction_locked") {
-          setError("That over just locked — the next ball has been bowled. Pick the new open over.");
+          setError("That over has just started. You can predict the next one.");
         } else if (err.code === "prediction_exists") {
           setError("You already have a prediction for that over.");
         } else {
@@ -93,49 +93,27 @@ export function PredictPanel({
 
   return (
     <div className="panel-stack">
-      <section className="card">
-        <header className="card__head">
-          <div>
-            <h2 className="card__title">Predict the over</h2>
-            <p className="muted muted--sm">
-              Call how many runs will be scored. <strong>10 pts</strong> exact · <strong>3 pts</strong> adjacent bucket.
-            </p>
-          </div>
-          <span className="badge badge--open">
-              Ov {info.over} open
-            </span>
-        </header>
+      <section className="box">
+        <h2 className="box__title">
+          How many runs in over {info.over}
+          {info.cycle !== state.cycle ? " of the next match" : info.innings !== state.currentInnings ? " of the chase" : ""}?
+        </h2>
+        <p className="box__intro">{info.reason} 10 points for the right range, 3 for the one next to it.</p>
 
         {existing ? (
-          <div className="locked-in" role="status">
-            <div className="locked-in__icon" aria-hidden="true">🔒</div>
-            <div>
-              <p className="locked-in__title">
-                Locked in: <strong>{existing.bucket}</strong> runs for over {existing.over}
-              </p>
-              <p className="muted muted--sm">
-                {info.reason} Results appear the moment the over is complete.
-              </p>
-            </div>
-          </div>
+          <p className="locked-in" role="status">
+            You said <strong>{existing.bucket}</strong>. Points are added when the over ends.
+          </p>
         ) : !user || !token ? (
-          <div className="notice notice--auth">
-            <p>
-              <strong>Sign in as a fan</strong> to predict overs and climb the leaderboard.
-            </p>
+          <div className="signin">
             <Link className="btn btn--primary" to={`/login?next=/match/${matchId}`}>
-              Sign in to play
+              Sign in to predict
             </Link>
-            <p className="muted muted--sm">
-              New here? <Link to={`/signup?next=/match/${matchId}`}>Create a fan account</Link> — takes a few seconds.
-            </p>
+            <Link to={`/signup?next=/match/${matchId}`}>Create an account</Link>
           </div>
         ) : (
           <form onSubmit={submit} className="predict-form">
-            <p className="predict-form__hint" id="predict-hint">
-              Over {info.over} · innings {info.innings}. {info.reason}
-            </p>
-            <div className="buckets" role="radiogroup" aria-labelledby="predict-hint">
+            <div className="buckets" role="radiogroup" aria-label="Runs in the over">
               {BUCKETS.map((bucket) => (
                 <label
                   key={bucket}
@@ -151,7 +129,6 @@ export function PredictPanel({
                   />
                   <span className="bucket__runs">{bucket}</span>
                   <span className="bucket__hint">{BUCKET_HINTS[bucket]}</span>
-                  <span className="bucket__pts">10 pts exact</span>
                 </label>
               ))}
             </div>
@@ -162,34 +139,25 @@ export function PredictPanel({
             ) : null}
             <button
               type="submit"
-              className="btn btn--primary btn--block"
+              className="btn btn--primary"
               disabled={submitting || selected === null}
             >
-              {submitting ? "Locking in…" : selected ? `Lock in ${selected} for over ${info.over}` : "Pick a bucket"}
+              {submitting ? "Saving…" : selected ? `Predict ${selected} runs` : "Choose a range"}
             </button>
-            <p className="muted muted--sm">
-              One prediction per fan per over. The over locks the instant its first ball is bowled.
-            </p>
+            <p className="box__note">You get one prediction per over and cannot change it.</p>
           </form>
         )}
       </section>
 
-      <section className="card" aria-label="Your predictions this match">
-        <header className="card__head">
-          <h2 className="card__title">Your calls · this match</h2>
-          <span className="muted muted--sm">{history.length} made</span>
-        </header>
-        {!user ? (
-          <p className="muted">Sign in to see your predictions.</p>
-        ) : history.length === 0 ? (
-          <p className="muted">No predictions yet this match. Pick a bucket above before the over starts.</p>
-        ) : (
+      {user && history.length > 0 ? (
+        <section className="box" aria-label="Your predictions this match">
+          <h2 className="box__title">Your predictions</h2>
           <ul className="prediction-list">
             {history.map((prediction) => (
               <li key={prediction.id} className="prediction-row">
-                <span className="prediction-row__over">{prediction.cycle > state.cycle ? "Next · " : ""}Inn {prediction.innings} · Ov {prediction.over}</span>
+                <span className="prediction-row__over">{prediction.cycle > state.cycle ? "Next match, " : prediction.innings === 1 ? "1st inns, " : "2nd inns, "}over {prediction.over}</span>
                 <span className="prediction-row__bucket">
-                  <span className="muted muted--sm">You called</span> {prediction.bucket}
+                  {prediction.bucket} runs
                 </span>
                 <span className={`pill pill--${predictionOutcomeClass(prediction)}`}>
                   {predictionOutcomeLabel(prediction)}
@@ -197,8 +165,8 @@ export function PredictPanel({
               </li>
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 This document describes how Krikbuzz Live is put together: the runtime components, the ball-delivery hot path, consistency and reconnect guarantees, the AI grounding boundary, and the deployment/scaling constraints. For setup, API examples, and the requirement-by-requirement walkthrough, see [`README.md`](./README.md). Agent workflow and memory tooling are documented in [`AGENTS.md`](./AGENTS.md).
 
-**Status:** the full stack is implemented and verified locally, including two production instances on real Postgres and Valkey. See the README for results. Not yet deployed.
+**Status:** the full stack is implemented and verified locally, including two production instances on real Postgres and Valkey. See the README for results. Live at <https://krikbuzz-live-1spu.onrender.com>.
 
 ---
 

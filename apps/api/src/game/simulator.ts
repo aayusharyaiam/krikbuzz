@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Ball, ExtraType } from "@krikbuzz/shared";
 import type { InningsRow, MatchRow, Store } from "../db/store.js";
-import type { DeliveryInput, DeliveryOutcome, Engine } from "./engine.js";
+import type { DeliveryFacts, DeliveryInput, Engine } from "./engine.js";
 import { parseSimState, type SimState } from "./sim-state.js";
 import { squadFor } from "./teams.js";
 
@@ -235,17 +235,24 @@ export class Simulator {
       }
 
       const seq = (await this.store.maxSeq(this.matchId)) + 1;
-      const result = await this.engine.commitDelivery(this.matchId, this.nextDelivery(sim, match, seq));
-      // The next innings or match initialises a fresh batting card.
-      const ended = result.matchCompleted || result.inningsCompleted;
-      const next = ended ? null : advance(sim, result);
-      await this.store.setSimState(this.matchId, next);
+      const before = sim;
+      let next: SimState | null = null;
+      const result = await this.engine.commitDelivery(
+        this.matchId,
+        this.nextDelivery(sim, match, seq),
+        async (facts) => {
+          // The next innings or match initialises a fresh batting card.
+          next = facts.ended ? null : advance(before, facts);
+          await this.store.setSimState(this.matchId, next);
+        },
+      );
+      const batting = next as SimState | null;
       return {
         ...result,
         batting: {
-          striker: next?.striker ?? null,
-          nonStriker: next?.nonStriker ?? null,
-          bowler: next?.bowler ?? null,
+          striker: batting?.striker ?? null,
+          nonStriker: batting?.nonStriker ?? null,
+          bowler: batting?.bowler ?? null,
         },
       };
     });
@@ -256,18 +263,18 @@ export class Simulator {
 }
 
 /** Who is on strike and who bowls after a delivery. */
-function advance(sim: SimState, { ball, overCompleted }: DeliveryOutcome): SimState {
+function advance(sim: SimState, { runs, wicket, overCompleted }: DeliveryFacts): SimState {
   const next = { ...sim };
   const changeEnds = () => {
     [next.striker, next.nonStriker] = [next.nonStriker, next.striker];
   };
-  if (ball.wicket) {
+  if (wicket) {
     const nextBatter = next.battingOrder[next.nextBatterIndex];
     if (nextBatter) {
       next.striker = nextBatter;
       next.nextBatterIndex += 1;
     }
-  } else if (ball.runs % 2 === 1) {
+  } else if (runs % 2 === 1) {
     // Only runs the batters actually ran change ends; the penalty run for a
     // wide or no-ball does not.
     changeEnds();

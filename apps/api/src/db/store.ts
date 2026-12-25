@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import {
+  BUCKETS,
   bucketForRuns,
   formatOvers,
   openPredictionFor,
@@ -855,40 +856,40 @@ export class Store {
   }
 
   /**
-   * Score every unscored prediction for a completed over. Returns the runs and
-   * per-user results so the caller can broadcast them. Runs inside the caller's
-   * transaction when there is one.
+   * Score every prediction for an over in one statement, however many fans
+   * played: this runs before the over's last ball goes out. `lastBallRuns` are
+   * the runs of that ball, which is not stored yet.
    */
-  scoreOver(
+  async scoreOver(
     matchId: string,
     cycle: number,
     innings: number,
     over: number,
+    lastBallRuns: number,
   ): Promise<{
     runs: number;
     bucket: Bucket;
     results: { userId: string; name: string; bucket: Bucket; points: number }[];
   }> {
-    return this.transaction(async () => {
-      const runs = await this.getOverRuns(matchId, cycle, innings, over);
-      const bucket = bucketForRuns(runs);
-      const pending = await this.all<PredictionRow & { user_name: string }>(
-        `SELECT p.*, u.name AS user_name FROM predictions p JOIN users u ON u.id = p.user_id
-         WHERE p.match_id = $1 AND p.cycle = $2 AND p.innings = $3 AND p.over_number = $4 AND p.scored = 0`,
-        matchId,
-        cycle,
-        innings,
-        over,
-      );
-      const results: { userId: string; name: string; bucket: Bucket; points: number }[] = [];
-      for (const row of pending) {
-        const points = pointsForPrediction(row.bucket, runs);
-        await this.run("UPDATE predictions SET points = $1, scored = 1 WHERE id = $2", points, row.id);
-        results.push({ userId: row.user_id, name: row.user_name, bucket: row.bucket, points });
-      }
-      results.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
-      return { runs, bucket, results };
-    });
+    const runs = (await this.getOverRuns(matchId, cycle, innings, over)) + lastBallRuns;
+    const [low, middle, high] = BUCKETS.map((bucket) => pointsForPrediction(bucket, runs));
+    const rows = await this.all<{ userId: string; name: string; bucket: Bucket; points: number }>(
+      `UPDATE predictions p
+       SET scored = 1, points = CASE p.bucket WHEN '0-5' THEN $5::int WHEN '6-10' THEN $6::int ELSE $7::int END
+       FROM users u
+       WHERE u.id = p.user_id AND p.match_id = $1 AND p.cycle = $2 AND p.innings = $3 AND p.over_number = $4 AND p.scored = 0
+       RETURNING p.user_id AS "userId", u.name, p.bucket, p.points`,
+      matchId,
+      cycle,
+      innings,
+      over,
+      low,
+      middle,
+      high,
+    );
+    const results = rows.map((row) => ({ ...row, points: Number(row.points) }));
+    results.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+    return { runs, bucket: bucketForRuns(runs), results };
   }
 
   async leaderboard(matchId: string, limit = 50): Promise<LeaderboardEntry[]> {

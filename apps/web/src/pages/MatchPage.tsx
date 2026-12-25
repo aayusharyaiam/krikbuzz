@@ -8,6 +8,7 @@ import { LeaderboardPanel } from "../components/LeaderboardPanel";
 import { PredictPanel } from "../components/PredictPanel";
 import { Scoreboard } from "../components/Scoreboard";
 import { ScorecardPanel } from "../components/ScorecardPanel";
+import { Sidebar } from "../components/Sidebar";
 import { Tabs, type TabItem } from "../components/Tabs";
 import { useMatch } from "../hooks/useMatch";
 import { api, ApiError } from "../lib/api";
@@ -15,43 +16,6 @@ import { ballAnnouncement } from "../lib/format";
 import { disablePush, enablePush, pushSupported } from "../lib/push";
 
 const NOTIFY_KEY = "krikbuzz.notify.v1";
-
-const ICONS = {
-  live: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M3 12h4l2.5-7 5 14L17 12h4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  ),
-  predict: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="4.5" />
-      <circle cx="12" cy="12" r="1" fill="currentColor" />
-    </svg>
-  ),
-  chat: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M4 5h16v11H9l-5 4V5Z" strokeLinejoin="round" />
-    </svg>
-  ),
-  ask: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" strokeLinejoin="round" />
-      <path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z" strokeLinejoin="round" />
-    </svg>
-  ),
-  table: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <path d="M8 21V3m8 18V3M3 8h18M3 16h18" strokeLinecap="round" />
-    </svg>
-  ),
-  scorecard: (
-    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-      <rect x="4" y="3" width="16" height="18" rx="2" />
-      <path d="M8 8h8M8 12h8M8 16h5" strokeLinecap="round" />
-    </svg>
-  ),
-};
 
 function initialNotifyPreference(): boolean {
   try {
@@ -195,12 +159,12 @@ export function MatchPage() {
   const state = view.state;
   const tabs = useMemo<TabItem[]>(
     () => [
-      { id: "live", label: "Live", icon: ICONS.live },
-      { id: "predict", label: "Predict", icon: ICONS.predict },
-      { id: "chat", label: "Chat", icon: ICONS.chat, badge: unreadChat > 0 ? unreadChat : null },
-      { id: "ask", label: "Ask AI", icon: ICONS.ask },
-      { id: "table", label: "Table", icon: ICONS.table },
-      { id: "scorecard", label: "Scorecard", icon: ICONS.scorecard },
+      { id: "live", label: "Commentary" },
+      { id: "scorecard", label: "Scorecard" },
+      { id: "predict", label: "Predict" },
+      { id: "chat", label: "Chat", badge: unreadChat > 0 ? unreadChat : null },
+      { id: "ask", label: "Ask" },
+      { id: "table", label: "Leaderboard" },
     ],
     [unreadChat],
   );
@@ -222,8 +186,7 @@ export function MatchPage() {
     }
     return (
       <main id="main" className="page" tabIndex={-1}>
-        <section className="state-card" role="alert">
-          <div className="state-card__icon" aria-hidden="true">📡</div>
+        <section className="box state-card" role="alert">
           <h1>We couldn&apos;t load this match</h1>
           <p className="muted">{view.error ?? "The match could not be found."}</p>
           <div className="state-card__actions">
@@ -251,11 +214,10 @@ export function MatchPage() {
 
       {showOfflineBanner ? (
         <div className="banner banner--warn" role="status">
-          <span aria-hidden="true">{status === "reconnecting" ? "🔄" : "📴"}</span>
           <div className="banner__body">
             {status === "reconnecting"
-              ? "Connection lost — reconnecting and catching up on missed balls…"
-              : "You're offline — showing the last scorecard saved on this device."}
+              ? "Connection lost. Reconnecting; missed balls will be filled in."
+              : "You are offline. This is the last score saved on this device."}
           </div>
           {view.offline ? (
             <button type="button" className="btn btn--ghost btn--sm" onClick={retry}>
@@ -268,38 +230,15 @@ export function MatchPage() {
       <Scoreboard
         state={state}
         balls={view.balls}
-        offline={view.offline}
+        scorecard={view.scorecard}
         savedAt={view.savedAt}
         connection={status}
         compact={activeTab !== "live"}
       />
 
-      <div className="toolbar">
-        <div className="toolbar__group">
-          {notificationsSupported ? (
-            <button
-              type="button"
-              className={`btn btn--ghost btn--sm${notify && permission === "granted" ? " btn--on" : ""}`}
-              onClick={() => void toggleNotifications()}
-              aria-pressed={notify && permission === "granted"}
-              disabled={permission === "denied"}
-              title={permission === "denied" ? "Notifications are blocked in your browser settings" : undefined}
-            >
-              <span aria-hidden="true">🔔</span>{" "}
-              {permission === "denied"
-                ? "Notifications blocked"
-                : notify && permission === "granted"
-                  ? "Wicket alerts on"
-                  : "Wicket alerts"}
-            </button>
-          ) : null}
-          <Link className="btn btn--ghost btn--sm" to="/match/demo" onClick={() => setActiveTab("live")}>
-            <span aria-hidden="true">🏏</span> Match centre
-          </Link>
-        </div>
         {user?.role === "admin" ? (
-          <div className="toolbar__group toolbar__admin" aria-label="Admin controls">
-            <span className="badge badge--admin">Admin</span>
+          <div className="admin" role="group" aria-label="Admin controls">
+            <span>Admin</span>
             <button
               type="button"
               className="btn btn--ghost btn--sm"
@@ -323,10 +262,10 @@ export function MatchPage() {
             ) : null}
           </div>
         ) : null}
-      </div>
 
       <Tabs items={tabs} active={activeTab} onChange={setActiveTab} label="Match sections" idPrefix="match" />
 
+      <div className={`layout layout--${activeTab}`}>
       <div
         className="tab-panel"
         role="tabpanel"
@@ -335,15 +274,27 @@ export function MatchPage() {
         tabIndex={0}
       >
         {activeTab === "live" ? (
-          <section className="card" aria-label="Live ball-by-ball feed">
-            <header className="card__head">
-              <div>
-                <h2 className="card__title">Live feed</h2>
-                <p className="muted muted--sm">Newest first · lines marked AI are written by a model from that ball's data.</p>
-              </div>
-              <span className="badge badge--ghost">Innings {state.currentInnings}</span>
-            </header>
-            <BallFeed balls={view.balls} innings={state.innings?.innings ?? null} />
+          <section className="box" aria-label="Commentary">
+            <div className="feed-head">
+              <h2 className="box__title">Commentary</h2>
+              {notificationsSupported ? (
+                <button
+                  type="button"
+                  className="feed-head__alerts"
+                  onClick={() => void toggleNotifications()}
+                  aria-pressed={notify && permission === "granted"}
+                  disabled={permission === "denied"}
+                  title={permission === "denied" ? "Notifications are blocked in your browser settings" : undefined}
+                >
+                  {permission === "denied"
+                    ? "Alerts blocked"
+                    : notify && permission === "granted"
+                      ? "Wicket alerts on"
+                      : "Wicket alerts"}
+                </button>
+              ) : null}
+            </div>
+            <BallFeed balls={view.balls} innings={state.innings} />
           </section>
         ) : null}
 
@@ -373,27 +324,32 @@ export function MatchPage() {
           <ScorecardPanel scorecard={view.scorecard} state={state} summaries={view.summaries} />
         ) : null}
       </div>
+      <Sidebar
+        state={state}
+        balls={view.balls}
+        scorecard={view.scorecard}
+        leaderboard={view.leaderboard}
+        chat={view.chat}
+        onOpen={setActiveTab}
+      />
+      </div>
 
       {view.myResult ? (
         <div className="toast" role="status" aria-live="polite">
-          <div className="toast__icon" aria-hidden="true">
-            {view.myResult.points === 10 ? "🎯" : view.myResult.points > 0 ? "👍" : "💪"}
-          </div>
           <div className="toast__body">
             <p className="toast__title">
               {view.myResult.points === 10
-                ? "Exact call! +10 points"
+                ? "Correct: 10 points"
                 : view.myResult.points > 0
-                  ? "Adjacent bucket! +3 points"
+                  ? "Close: 3 points"
                   : "No points this time"}
             </p>
             <p className="toast__text">
-              Over {view.myResult.over} went for {view.myResult.runs} run{view.myResult.runs === 1 ? "" : "s"} — bucket{" "}
-              {view.myResult.bucket}.
+              Over {view.myResult.over} went for {view.myResult.runs} run{view.myResult.runs === 1 ? "" : "s"}.
             </p>
           </div>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={dismissResult} aria-label="Dismiss result">
-            ✕
+          <button type="button" className="link" onClick={dismissResult}>
+            Close
           </button>
         </div>
       ) : null}

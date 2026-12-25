@@ -61,7 +61,7 @@ export function ChatPanel({ matchId, token, user, messages }: ChatPanelProps) {
           setCooldown(seconds);
           setError(`You're sending messages too fast — limit is 5 every 10 seconds. Try again in ${seconds}s.`);
         } else if (err.status === 422) {
-          setError(`Blocked by AI moderation: ${err.message}`);
+          setError(`Not sent. ${err.message}`);
         } else {
           setError(err.message);
         }
@@ -74,21 +74,13 @@ export function ChatPanel({ matchId, token, user, messages }: ChatPanelProps) {
   };
 
   return (
-    <section className="card chat" aria-label="Fan chat">
-      <header className="card__head">
-        <div>
-          <h2 className="card__title">Fan chat</h2>
-          <p className="muted muted--sm">Live with every ball · AI-moderated · 5 messages per 10 seconds.</p>
-        </div>
-        <span className="badge badge--ghost" aria-live="polite">
-          {messages.length} msg{messages.length === 1 ? "" : "s"}
-        </span>
-      </header>
+    <section className="box chat" aria-label="Fan chat">
+      <h2 className="box__title">Fan chat</h2>
 
       <ol className="chat__list" ref={listRef} aria-label="Chat messages" aria-live="polite" aria-relevant="additions">
         {messages.length === 0 ? (
           <li className="chat__empty muted">
-            No messages yet. Be the first to react to the match!
+            No messages yet. Say something about the match.
           </li>
         ) : (
           messages.map((message) => {
@@ -112,13 +104,11 @@ export function ChatPanel({ matchId, token, user, messages }: ChatPanelProps) {
       </ol>
 
       {!user || !token ? (
-        <div className="notice notice--auth">
-          <p>
-            <strong>Join the chat.</strong> Sign in with a fan account to send messages.
-          </p>
+        <div className="signin">
           <Link className="btn btn--primary" to={`/login?next=/match/${matchId}`}>
             Sign in to chat
           </Link>
+          <Link to={`/signup?next=/match/${matchId}`}>Create an account</Link>
         </div>
       ) : (
         <form className="chat__form" onSubmit={submit}>
@@ -140,7 +130,7 @@ export function ChatPanel({ matchId, token, user, messages }: ChatPanelProps) {
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              placeholder={cooldown > 0 ? `Cooling down… ${cooldown}s` : "Say something about the match…"}
+              placeholder={cooldown > 0 ? `Cooling down… ${cooldown}s` : "Write a message"}
               maxLength={MAX_LENGTH}
               rows={2}
               disabled={sending || cooldown > 0}
@@ -159,7 +149,7 @@ export function ChatPanel({ matchId, token, user, messages }: ChatPanelProps) {
             <span id="chat-counter" className={`muted muted--sm${text.length > MAX_LENGTH - 30 ? " counter--warn" : ""}`}>
               {text.length}/{MAX_LENGTH}
             </span>
-            <span className="muted muted--sm">Enter to send · Shift+Enter for a new line</span>
+            <span className="muted muted--sm">Messages are checked for abuse</span>
           </div>
           <div id="chat-error" aria-live="assertive">
             {error ? (

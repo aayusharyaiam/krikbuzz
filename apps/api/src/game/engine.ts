@@ -17,6 +17,14 @@ export interface DeliveryInput {
   dismissed?: string | null;
 }
 
+/** What a delivery changes about who bats and bowls next. */
+export interface DeliveryFacts {
+  runs: number;
+  wicket: boolean;
+  overCompleted: boolean;
+  ended: boolean;
+}
+
 export interface DeliveryOutcome {
   ball: Ball;
   overNumber: number;
@@ -61,7 +69,11 @@ export class Engine {
    * transaction when there is one; the caller must then `announce` after it
    * commits, so fans never see a ball that could still roll back.
    */
-  commitDelivery(matchId: string, input: DeliveryInput): Promise<DeliveryOutcome> {
+  commitDelivery(
+    matchId: string,
+    input: DeliveryInput,
+    beforeBall?: (facts: DeliveryFacts) => Promise<void>,
+  ): Promise<DeliveryOutcome> {
     return this.store.transaction(async () => {
       // Row lock serialises concurrent deliveries across API instances.
       const match = await this.store.getMatchForUpdate(matchId);
@@ -95,32 +107,6 @@ export class Engine {
       const targetReached =
         innings.innings === 2 && innings.target !== null && newRuns >= innings.target;
       const inningsCompleted = oversFinished || allOut || targetReached;
-
-      const seq = (await this.store.maxSeq(matchId)) + 1;
-      const createdAt = new Date().toISOString();
-
-      const ball = await this.store.insertBall({
-        matchId,
-        seq,
-        cycle: match.cycle,
-        innings: innings.innings,
-        over,
-        ballInOver,
-        legal,
-        batter: input.batter,
-        bowler: input.bowler,
-        runsBatter,
-        extras,
-        extraType: input.extraType,
-        totalRuns,
-        wicket,
-        wicketType: wicket ? (input.wicketType ?? "caught") : null,
-        dismissed: wicket ? (input.dismissed ?? input.batter) : null,
-        scoreRuns: newRuns,
-        scoreWickets: newWickets,
-        scoreLegalBalls: newLegalBalls,
-        createdAt,
-      });
 
       await this.store.updateInnings(matchId, match.cycle, innings.innings, {
         runs: newRuns,
@@ -170,8 +156,38 @@ export class Engine {
       // innings ends early (all out / target reached).
       const scored =
         overCompleted || inningsCompleted
-          ? await this.store.scoreOver(matchId, match.cycle, innings.innings, over)
+          ? await this.store.scoreOver(matchId, match.cycle, innings.innings, over, totalRuns)
           : null;
+      await beforeBall?.({ runs: runsBatter, wicket, overCompleted, ended: inningsCompleted });
+
+      // The ball goes in last. It is all one transaction, so order does not
+      // affect correctness, but it leaves only this write and the commit
+      // between the moment the ball exists and the moment fans get it.
+      const seq = (await this.store.maxSeq(matchId)) + 1;
+      const createdAt = new Date().toISOString();
+
+      const ball = await this.store.insertBall({
+        matchId,
+        seq,
+        cycle: match.cycle,
+        innings: innings.innings,
+        over,
+        ballInOver,
+        legal,
+        batter: input.batter,
+        bowler: input.bowler,
+        runsBatter,
+        extras,
+        extraType: input.extraType,
+        totalRuns,
+        wicket,
+        wicketType: wicket ? (input.wicketType ?? "caught") : null,
+        dismissed: wicket ? (input.dismissed ?? input.batter) : null,
+        scoreRuns: newRuns,
+        scoreWickets: newWickets,
+        scoreLegalBalls: newLegalBalls,
+        createdAt,
+      });
 
       return {
         ball,
